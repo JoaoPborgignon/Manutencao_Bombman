@@ -1939,7 +1939,7 @@ class GameMap(object):
       player_tile_position = player.get_tile_position()
       player_tile = self.tiles[player_tile_position[1]][player_tile_position[0]]
       
-      if player.get_state() != Player.STATE_IN_AIR and player.get_state != Player.STATE_TELEPORTING and (self.tile_has_flame(player_tile.coordinates) or self.tile_has_lava(player_tile.coordinates)):
+      if player.get_state() != Player.STATE_IN_AIR and player.get_state() != Player.STATE_TELEPORTING and (self.tile_has_flame(player_tile.coordinates) or self.tile_has_lava(player_tile.coordinates)):
 
         # if player immortality cheat isn't activated        
         if not (player.get_number() in immortal_player_numbers):
