@@ -287,6 +287,68 @@ class Player(Positionable):
   
   JUMP_DURATION = 2000
   TELEPORT_DURATION = 1500
+  SWAP_EFFECT_DURATION = 4000
+  EFFECT_HIGHLIGHT_DURATION = 3000
+
+  ## Metadata for every temporary skull curse: (hud_name, overhead_tag, hud_desc, duration_label, detailed_desc).
+  DISEASE_INFO = {
+    DISEASE_DIARRHEA: (
+      "Curse: Diarrhea",
+      "DIARRHEA",
+      "Drops bombs uncontrollably!",
+      "20s (Contagious)",
+      "Forces you to drop bombs automatically wherever you walk until the curse expires."
+    ),
+    DISEASE_SLOW: (
+      "Curse: Slowness",
+      "SLOW",
+      "Movement speed halved!",
+      "20s (Contagious)",
+      "Overrides all Speed Ups and cuts your walking speed down to 1.5 tiles/s."
+    ),
+    DISEASE_REVERSE_CONTROLS: (
+      "Curse: Reverse",
+      "REVERSE",
+      "Movement controls inverted!",
+      "20s (Contagious)",
+      "Inverts all directional controls (Up/Down and Left/Right are swapped)."
+    ),
+    DISEASE_SHORT_FLAME: (
+      "Curse: Weak Flame",
+      "WEAK FLAME",
+      "Blast range reduced to 1 tile",
+      "20s (Contagious)",
+      "Temporarily shrinks your bomb explosion range to 1 tile regardless of Flame Ups."
+    ),
+    DISEASE_FAST_BOMB: (
+      "Curse: Short Fuse",
+      "SHORT FUSE",
+      "Bombs detonate much faster!",
+      "20s (Contagious)",
+      "Bombs explode in 0.8s instead of 3.0s, leaving very little time to escape."
+    ),
+    DISEASE_NO_BOMB: (
+      "Curse: No Bombs",
+      "NO BOMBS",
+      "Cannot place any bombs!",
+      "20s (Contagious)",
+      "Jams your bomb supply completely so you cannot lay new bombs."
+    ),
+    DISEASE_EARTHQUAKE: (
+      "Curse: Earthquake",
+      "EARTHQUAKE",
+      "Violently shakes the arena!",
+      "10s (Arena-wide)",
+      "Triggers a 10-second tremor that shakes and tilts the entire arena view."
+    ),
+    DISEASE_SWITCH_PLAYERS: (
+      "Curse: Position Swap",
+      "SWAPPED!",
+      "Swapped places with a player!",
+      "Instant",
+      "Instantly teleports and swaps your position with another living player."
+    )
+  }
 
   #----------------------------------------------------------------------------
 
@@ -294,6 +356,7 @@ class Player(Positionable):
     super(Player,self).__init__()
     self.number = 0                       ##< player's number
     self.team_number = 0                  ##< team number, determines player's color
+    self.controller_number = -1           ##< human controller slot (0..3), or -1 for AI
     self.state = Player.STATE_IDLE_DOWN
     self.state_time = 0                   ##< how much time (in ms) has been spent in current state
     self.speed = Player.INITIAL_SPEED     ##< speed in tiles per second
@@ -304,6 +367,9 @@ class Player(Positionable):
     self.has_shoe = False                 ##< whether player has a kicking shoe
     self.disease_time_left = 0
     self.disease = Player.DISEASE_NONE
+    self.swap_effect_time_left = 0        ##< visual timer (in ms) after instant player swap curse
+    self.effect_highlights = {}           ##< maps effect keys to remaining highlight time (in ms)
+    self.had_active_detonator = False     ##< tracks detonator state changes for info board refresh
     self.has_multibomb = False
     self.has_boxing_glove = False
     self.has_throwing_glove = False
@@ -562,10 +628,6 @@ class Player(Positionable):
   #  no sounds will be generated.
 
   def give_item(self, item, game_map=None):
-    self.items[item] = 1 if not item in self.items else self.items[item] + 1
-      
-    self.info_board_update_needed = True
-      
     if item == GameMap.ITEM_RANDOM:
       item = random.choice((
         GameMap.ITEM_BOMB,
@@ -580,19 +642,27 @@ class Player(Positionable):
         GameMap.ITEM_DETONATOR,
         GameMap.ITEM_THROWING_GLOVE
         ))
+
+    self.items[item] = 1 if not item in self.items else self.items[item] + 1
+      
+    self.info_board_update_needed = True
       
     sound_to_make = SoundPlayer.SOUND_EVENT_CLICK
+    highlight_key = ("item",item)
       
     if item == GameMap.ITEM_BOMB:
       self.bombs_left += 1
     elif item == GameMap.ITEM_FLAME:
       self.flame_length += 1
+      if self.get_item_count(GameMap.ITEM_SUPERFLAME) >= 1:
+        highlight_key = ("item",GameMap.ITEM_SUPERFLAME)
     elif item == GameMap.ITEM_SUPERFLAME:
       self.flame_length = max(GameMap.MAP_WIDTH,GameMap.MAP_HEIGHT)
     elif item == GameMap.ITEM_MULTIBOMB:
       self.has_multibomb = True
     elif item == GameMap.ITEM_DETONATOR:
-      self.detonator_bombs_left = 3      
+      self.detonator_bombs_left = 3
+      self.had_active_detonator = True
     elif item == GameMap.ITEM_SPRING:
       self.has_spring = True
       sound_to_make = SoundPlayer.SOUND_EVENT_SPRING
@@ -605,7 +675,11 @@ class Player(Positionable):
     elif item == GameMap.ITEM_THROWING_GLOVE:
       self.has_throwing_glove = True
     elif item == GameMap.ITEM_DISEASE:
+      highlight_key = None
       sound_to_make = self.__apply_disease(game_map)
+
+    if game_map != None and highlight_key != None:
+      self.trigger_effect_highlight(highlight_key)
     
     if game_map != None and sound_to_make != None:
       game_map.add_sound_event(sound_to_make)
@@ -643,6 +717,10 @@ class Player(Positionable):
     self.set_position(player_to_switch.get_position())
     player_to_switch.set_position(my_position)
 
+    if player_to_switch != self:
+      player_to_switch.swap_effect_time_left = Player.SWAP_EFFECT_DURATION
+      player_to_switch.trigger_effect_highlight(("swap",0))
+
   #----------------------------------------------------------------------------
 
   ## Applies a random disease to the player. Returns the sound event to play.
@@ -651,14 +729,21 @@ class Player(Positionable):
     disease, sound = self.__pick_random_disease()
 
     if disease == Player.DISEASE_SWITCH_PLAYERS:
+      self.swap_effect_time_left = Player.SWAP_EFFECT_DURATION
+      self.trigger_effect_highlight(("swap",0))
       if game_map != None:
         self.__swap_position_with_random_player(game_map)
     elif disease == Player.DISEASE_EARTHQUAKE:
+      self.trigger_effect_highlight(("earthquake",0))
       if game_map != None:
         game_map.start_earthquake()
+        for other_player in game_map.get_players():
+          other_player.trigger_effect_highlight(("earthquake",0))
     else:
       self.disease = disease
       self.disease_time_left = Player.DISEASE_TIME
+      if game_map != None:
+        self.trigger_effect_highlight(("disease",self.disease))
 
     return sound
 
@@ -684,6 +769,326 @@ class Player(Positionable):
       new_bomb.detonator_time = Bomb.DETONATOR_EXPIRATION_TIME
       self.detonator_bombs.append(new_bomb)
       self.detonator_bombs_left -= 1
+      self.info_board_update_needed = True
+
+  #----------------------------------------------------------------------------
+
+  def set_controller_number(self, controller_number):
+    self.controller_number = controller_number
+
+  #----------------------------------------------------------------------------
+
+  def get_controller_number(self):
+    return self.controller_number
+
+  #----------------------------------------------------------------------------
+
+  def is_human_controlled(self):
+    return self.controller_number >= 0
+
+  #----------------------------------------------------------------------------
+
+  def trigger_effect_highlight(self, effect_key):
+    self.effect_highlights[effect_key] = Player.EFFECT_HIGHLIGHT_DURATION
+
+  #----------------------------------------------------------------------------
+
+  def get_effect_highlight_ratio(self, effect_key):
+    if not (effect_key in self.effect_highlights):
+      return 0.0
+    return max(0.0,min(1.0,self.effect_highlights[effect_key] / float(Player.EFFECT_HIGHLIGHT_DURATION)))
+
+  #----------------------------------------------------------------------------
+
+  def get_active_detonator_bombs(self):
+    self.detonator_bombs = [b for b in self.detonator_bombs if b.has_detonator() and not b.has_exploded]
+    return self.detonator_bombs
+
+  #----------------------------------------------------------------------------
+
+  def has_active_detonator(self):
+    return self.detonator_bombs_left > 0 or len(self.get_active_detonator_bombs()) > 0
+
+  #----------------------------------------------------------------------------
+
+  def update_effect_timers(self, dt):
+    if self.swap_effect_time_left > 0:
+      self.swap_effect_time_left = max(0,self.swap_effect_time_left - dt)
+
+    expired_keys = []
+    for key in self.effect_highlights:
+      self.effect_highlights[key] = max(0,self.effect_highlights[key] - dt)
+      if self.effect_highlights[key] <= 0:
+        expired_keys.append(key)
+
+    for key in expired_keys:
+      del self.effect_highlights[key]
+
+    currently_has_detonator = self.has_active_detonator()
+    if self.had_active_detonator and not currently_has_detonator:
+      self.had_active_detonator = False
+      self.info_board_update_needed = True
+    elif currently_has_detonator:
+      self.had_active_detonator = True
+
+  #----------------------------------------------------------------------------
+
+  @staticmethod
+  def format_action_key_label(key_maps, controller_number, action_code, fallback_label):
+    if key_maps == None or controller_number < 0:
+      return fallback_label
+
+    mapping = key_maps.get_players_key_mapping(controller_number)
+    if not (action_code in mapping) or mapping[action_code] == None:
+      return fallback_label
+
+    raw_label = PlayerKeyMaps.key_to_string(mapping[action_code]).upper()
+    replacements = {
+      "RETURN": "ENTER",
+      "RSHIFT": "R-SHIFT",
+      "LSHIFT": "L-SHIFT",
+      "RCTRL": "R-CTRL",
+      "LCTRL": "L-CTRL",
+      "SPACE": "SPACE",
+      "BACKSPACE": "BKSP"
+    }
+    return replacements.get(raw_label,raw_label)
+
+  #----------------------------------------------------------------------------
+
+  ## Returns short overhead status label (text, is_negative) for active temporary curses, or None.
+
+  def get_overhead_status(self):
+    if self.is_dead():
+      return None
+
+    if self.disease != Player.DISEASE_NONE and self.disease in Player.DISEASE_INFO:
+      seconds_left = int(math.ceil(self.disease_time_left / 1000.0))
+      return (Player.DISEASE_INFO[self.disease][1] + " " + str(seconds_left) + "s",True)
+
+    if self.swap_effect_time_left > 0:
+      return (Player.DISEASE_INFO[Player.DISEASE_SWITCH_PLAYERS][1],True)
+
+    return None
+
+  #----------------------------------------------------------------------------
+
+  ## Returns ordered list of dicts describing all currently active temporary effects and power-ups.
+
+  def get_active_effects(self, game_map=None, key_maps=None):
+    effects = []
+
+    bomb_key = Player.format_action_key_label(key_maps,self.controller_number,PlayerKeyMaps.ACTION_BOMB,"BOMB")
+    special_key = Player.format_action_key_label(key_maps,self.controller_number,PlayerKeyMaps.ACTION_SPECIAL,"SPEC")
+
+    # 1. Active timed curses / temporary negative effects
+    if self.disease != Player.DISEASE_NONE and self.disease in Player.DISEASE_INFO:
+      info = Player.DISEASE_INFO[self.disease]
+      effect_key = ("disease",self.disease)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_DISEASE,
+        "name": info[0],
+        "badge": "%.1fs" % (self.disease_time_left / 1000.0),
+        "description": info[2],
+        "is_negative": True,
+        "is_timed": True,
+        "progress": max(0.0,min(1.0,self.disease_time_left / float(Player.DISEASE_TIME))),
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    if game_map != None and game_map.earthquake_is_active():
+      eq_left = game_map.get_earthquake_time_left()
+      effect_key = ("earthquake",0)
+      info = Player.DISEASE_INFO[Player.DISEASE_EARTHQUAKE]
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_DISEASE,
+        "name": info[0],
+        "badge": "%.1fs" % (eq_left / 1000.0),
+        "description": info[2],
+        "is_negative": True,
+        "is_timed": True,
+        "progress": max(0.0,min(1.0,eq_left / float(GameMap.EARTHQUAKE_DURATION))),
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    if self.swap_effect_time_left > 0:
+      effect_key = ("swap",0)
+      info = Player.DISEASE_INFO[Player.DISEASE_SWITCH_PLAYERS]
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_DISEASE,
+        "name": info[0],
+        "badge": "%.1fs" % (self.swap_effect_time_left / 1000.0),
+        "description": info[2],
+        "is_negative": True,
+        "is_timed": True,
+        "progress": max(0.0,min(1.0,self.swap_effect_time_left / float(Player.SWAP_EFFECT_DURATION))),
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    # 2. Limited-use / timed equipment (Remote Detonator)
+    if self.has_active_detonator():
+      armed_bombs = self.get_active_detonator_bombs()
+      effect_key = ("item",GameMap.ITEM_DETONATOR)
+      if len(armed_bombs) > 0:
+        min_rem_ms = min([max(0,Bomb.DETONATOR_EXPIRATION_TIME - b.time_of_existence) for b in armed_bombs])
+        progress = max(0.0,min(1.0,min_rem_ms / float(Bomb.DETONATOR_EXPIRATION_TIME)))
+        badge = "%d armed (%ds)" % (len(armed_bombs),int(math.ceil(min_rem_ms / 1000.0)))
+        if self.detonator_bombs_left > 0:
+          desc = "[%s] Detonate (%d charges left)" % (special_key,self.detonator_bombs_left)
+        else:
+          desc = "Press [%s] to detonate bombs" % special_key
+      else:
+        progress = max(0.0,min(1.0,self.detonator_bombs_left / 3.0))
+        badge = "%d left" % self.detonator_bombs_left
+        desc = "Next %d bombs use [%s] remote" % (self.detonator_bombs_left,special_key)
+
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_DETONATOR,
+        "name": "Detonator",
+        "badge": badge,
+        "description": desc,
+        "is_negative": False,
+        "is_timed": True,
+        "progress": progress,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    # 3. Special ability power-ups
+    if self.has_shoe:
+      effect_key = ("item",GameMap.ITEM_SHOE)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_SHOE,
+        "name": "Kicking Shoe",
+        "badge": "ACTIVE",
+        "description": "Walk into bombs to kick them",
+        "is_negative": False,
+        "is_timed": False,
+        "progress": 1.0,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    if self.has_boxing_glove:
+      effect_key = ("item",GameMap.ITEM_BOXING_GLOVE)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_BOXING_GLOVE,
+        "name": "Boxing Glove",
+        "badge": "[%s]" % special_key,
+        "description": "Hold [%s] + walk to punch bombs" % special_key,
+        "is_negative": False,
+        "is_timed": False,
+        "progress": 1.0,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    if self.has_throwing_glove:
+      effect_key = ("item",GameMap.ITEM_THROWING_GLOVE)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_THROWING_GLOVE,
+        "name": "Throwing Glove",
+        "badge": "2x[%s]" % bomb_key,
+        "description": "2x [%s] on a bomb to throw it" % bomb_key,
+        "is_negative": False,
+        "is_timed": False,
+        "progress": 1.0,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    if self.has_multibomb:
+      effect_key = ("item",GameMap.ITEM_MULTIBOMB)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_MULTIBOMB,
+        "name": "Multibomb",
+        "badge": "2x[%s]" % bomb_key,
+        "description": "2x [%s] lays a line of bombs" % bomb_key,
+        "is_negative": False,
+        "is_timed": False,
+        "progress": 1.0,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    if self.has_spring:
+      effect_key = ("item",GameMap.ITEM_SPRING)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_SPRING,
+        "name": "Bomb Spring",
+        "badge": "ACTIVE",
+        "description": "Kicked bombs bounce off walls",
+        "is_negative": False,
+        "is_timed": False,
+        "progress": 1.0,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    # 4. Stat upgrade power-ups
+    bomb_count = self.get_item_count(GameMap.ITEM_BOMB)
+    if bomb_count > 1:
+      effect_key = ("item",GameMap.ITEM_BOMB)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_BOMB,
+        "name": "Extra Bomb",
+        "badge": "x%d" % bomb_count,
+        "description": "Place up to %d bombs at once" % bomb_count,
+        "is_negative": False,
+        "is_timed": False,
+        "progress": 1.0,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    superflame_count = self.get_item_count(GameMap.ITEM_SUPERFLAME)
+    flame_count = self.get_item_count(GameMap.ITEM_FLAME)
+    if superflame_count >= 1:
+      effect_key = ("item",GameMap.ITEM_SUPERFLAME)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_SUPERFLAME,
+        "name": "Super Flame",
+        "badge": "MAX",
+        "description": "Full-map explosion blast range",
+        "is_negative": False,
+        "is_timed": False,
+        "progress": 1.0,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+    elif flame_count > 1:
+      effect_key = ("item",GameMap.ITEM_FLAME)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_FLAME,
+        "name": "Flame Up",
+        "badge": "+%d" % (flame_count - 1),
+        "description": "Blast radius: %d tiles" % self.flame_length,
+        "is_negative": False,
+        "is_timed": False,
+        "progress": 1.0,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    speedup_count = self.get_item_count(GameMap.ITEM_SPEEDUP)
+    if speedup_count >= 1:
+      effect_key = ("item",GameMap.ITEM_SPEEDUP)
+      effects.append({
+        "key": effect_key,
+        "icon_item": GameMap.ITEM_SPEEDUP,
+        "name": "Speed Up",
+        "badge": "MAX" if self.speed >= Player.MAX_SPEED else "+%d" % speedup_count,
+        "description": "Increases movement speed",
+        "is_negative": False,
+        "is_timed": False,
+        "progress": 1.0,
+        "highlight": self.get_effect_highlight_ratio(effect_key)
+      })
+
+    return effects
 
   #----------------------------------------------------------------------------
     
@@ -710,6 +1115,9 @@ class Player(Positionable):
   def set_disease(self, disease, time_left):
     self.disease = disease
     self.disease_time_left = time_left
+    self.info_board_update_needed = True
+    if disease != Player.DISEASE_NONE:
+      self.trigger_effect_highlight(("disease",disease))
 
   #----------------------------------------------------------------------------
       
@@ -1276,7 +1684,13 @@ class GameMap(object):
   
   ## Initialises a new map from map_data (string) and a PlaySetup object.
 
-  def __init__(self, map_data, play_setup, round_info, all_items_cheat=False):
+  def __init__(self, map_data, play_setup, round_info, max_games_or_cheat=False, all_items_cheat=False):
+    if isinstance(round_info,RoundInfo):
+      all_items_cheat = bool(max_games_or_cheat)
+    else:
+      all_items_cheat = bool(all_items_cheat)
+      round_info = RoundInfo(round_info,int(max_games_or_cheat))
+
     # make the tiles array:
     self.danger_map_is_up_to_date = False                    # to regenerate danger map only when needed
     self.tiles = []
@@ -1401,6 +1815,7 @@ class GameMap(object):
         new_player = Player()
         new_player.set_number(i)
         new_player.set_team_number(player_slots[i][1])
+        new_player.set_controller_number(player_slots[i][0])
         new_player.move_to_tile_center(self.starting_positions[i])
         self.players.append(new_player)
         self.players_by_numbers[i] = new_player
@@ -1451,6 +1866,16 @@ class GameMap(object):
 
   def earthquake_is_active(self):
     return self.earthquake_time_left > 0
+
+  #----------------------------------------------------------------------------
+
+  def get_earthquake_time_left(self):
+    return self.earthquake_time_left
+
+  #----------------------------------------------------------------------------
+
+  def get_human_players(self):
+    return [p for p in self.players if p.is_human_controlled()]
 
   #----------------------------------------------------------------------------
 
@@ -1925,6 +2350,8 @@ class GameMap(object):
       release_disease_cloud = True
     
     for player in self.players:
+      player.update_effect_timers(dt)
+
       if player.is_dead():
         continue
       
@@ -3458,7 +3885,7 @@ class ControlsMenu(Menu):
         helper_array = (PlayerKeyMaps.ACTION_UP,PlayerKeyMaps.ACTION_RIGHT,PlayerKeyMaps.ACTION_DOWN,PlayerKeyMaps.ACTION_LEFT,PlayerKeyMaps.ACTION_BOMB,PlayerKeyMaps.ACTION_SPECIAL)
         helper_action = helper_array[action_index]
         
-        self.waiting_for_key = (helper_index / 6,helper_action)
+        self.waiting_for_key = (helper_index // 6,helper_action)
       
       self.wait_for_release = True
       
@@ -3472,6 +3899,10 @@ class TutorialMenu(Menu):
 
   #----------------------------------------------------------------------------
 
+  PAGE_CONTROLS = 0
+  PAGE_POWERUPS = 1
+  PAGE_CURSES = 2
+
   ## Player actions listed in the tutorial, in the order they are shown, along
   #  with the description of what each of them does.
 
@@ -3481,7 +3912,89 @@ class TutorialMenu(Menu):
     (PlayerKeyMaps.ACTION_DOWN,"move down"),
     (PlayerKeyMaps.ACTION_RIGHT,"move right"),
     (PlayerKeyMaps.ACTION_BOMB,"put a bomb"),
-    (PlayerKeyMaps.ACTION_SPECIAL,"special"))
+    (PlayerKeyMaps.ACTION_SPECIAL,"special action"))
+
+  ## Detailed reference for all collectible power-ups: (item_code, name, duration_badge, detailed_description).
+  POWERUP_GUIDE = (
+    (
+      GameMap.ITEM_BOMB,
+      "Extra Bomb",
+      "Round Stat (Stacks)",
+      "Increases how many bombs you can have placed at the same time by +1 (starts at 1). Capacity returns as each bomb explodes."
+    ),
+    (
+      GameMap.ITEM_FLAME,
+      "Flame Up",
+      "Round Stat (Stacks)",
+      "Extends your bomb explosion range by +1 tile in all 4 directions. Flames stop at solid walls and destroy the first block hit."
+    ),
+    (
+      GameMap.ITEM_SUPERFLAME,
+      "Super Flame",
+      "Round Stat (Max)",
+      "Maximizes explosion range across the entire arena (15 tiles) in all 4 directions, overriding normal Flame Up stacks."
+    ),
+    (
+      GameMap.ITEM_SPEEDUP,
+      "Speed Up",
+      "Round Stat (Max 10)",
+      "Increases walking speed by +1 tile/s per pickup (from 3 up to 10 tiles/s) to outrun blasts and dodge rolling bombs."
+    ),
+    (
+      GameMap.ITEM_SHOE,
+      "Kicking Shoe",
+      "Round Ability (Passive)",
+      "Walk directly into a stationary bomb to kick it sliding across the floor until it hits a wall, block, teleport, or player."
+    ),
+    (
+      GameMap.ITEM_BOXING_GLOVE,
+      "Boxing Glove",
+      "Round Ability ([Special])",
+      "Hold [Special] while walking into a bomb in front of you to punch it flying 3 tiles through the air over obstacles."
+    ),
+    (
+      GameMap.ITEM_THROWING_GLOVE,
+      "Throwing Glove",
+      "Round Ability ([2x Bomb])",
+      "Double-tap [Bomb] while standing on a bomb to throw it 3 tiles ahead (wraps across map borders and skips blocked tiles)."
+    ),
+    (
+      GameMap.ITEM_MULTIBOMB,
+      "Multibomb",
+      "Round Ability ([2x Bomb])",
+      "Double-tap [Bomb] to lay a line of your remaining bombs straight ahead. (Throwing Glove takes priority if both are held.)"
+    ),
+    (
+      GameMap.ITEM_SPRING,
+      "Bomb Spring",
+      "Round Ability (Passive)",
+      "Equips all your bombs with springs so kicked/rolling bombs bounce back in the opposite direction when hitting obstacles."
+    ),
+    (
+      GameMap.ITEM_DETONATOR,
+      "Remote Detonator",
+      "Temporary (3 Bombs / 20s)",
+      "Arms your next 3 bombs with a 20s remote receiver. Press [Special] anytime to detonate armed bombs (auto-explodes after 20s)."
+    ),
+    (
+      GameMap.ITEM_RANDOM,
+      "Random Item (?)",
+      "Instant Mystery",
+      "Immediately grants one random pickup when collected - can award any positive power-up above or trigger a Skull Curse!"
+    )
+  )
+
+  ## Ordered list of all 8 temporary skull curses shown on the Curses guide tab.
+  CURSE_ORDER = (
+    Player.DISEASE_DIARRHEA,
+    Player.DISEASE_SLOW,
+    Player.DISEASE_REVERSE_CONTROLS,
+    Player.DISEASE_SHORT_FLAME,
+    Player.DISEASE_FAST_BOMB,
+    Player.DISEASE_NO_BOMB,
+    Player.DISEASE_EARTHQUAKE,
+    Player.DISEASE_SWITCH_PLAYERS
+  )
 
   ## One color per player column, so that the columns can be told apart.
 
@@ -3495,8 +4008,48 @@ class TutorialMenu(Menu):
     super(TutorialMenu,self).__init__(sound_player)
     self.player_key_maps = player_key_maps
     self.text_as_table = True
-    self.items = [["back to menu"]]
+    self.current_page = TutorialMenu.PAGE_CONTROLS
+    self.items = [["controls"],["power-ups"],["skull curses"],["back to menu"]]
+    self.selected_item = (0,0)
     self.update_text()
+
+  #----------------------------------------------------------------------------
+
+  def get_current_page(self):
+    return self.current_page
+
+  #----------------------------------------------------------------------------
+
+  def set_current_page(self, page_index):
+    self.current_page = max(0,min(2,page_index))
+    self.update_text()
+
+  #----------------------------------------------------------------------------
+
+  def mouse_went_over_item(self, item_coordinates):
+    super(TutorialMenu,self).mouse_went_over_item(item_coordinates)
+    if self.selected_item[1] in (TutorialMenu.PAGE_CONTROLS,TutorialMenu.PAGE_POWERUPS,TutorialMenu.PAGE_CURSES):
+      self.current_page = self.selected_item[1]
+
+  #----------------------------------------------------------------------------
+
+  def action_pressed(self, action):
+    super(TutorialMenu,self).action_pressed(action)
+
+    if self.selected_item[1] in (TutorialMenu.PAGE_CONTROLS,TutorialMenu.PAGE_POWERUPS,TutorialMenu.PAGE_CURSES):
+      self.current_page = self.selected_item[1]
+
+    # Confirming one of the 3 guide tabs keeps the tutorial open on that tab;
+    # confirming "back to menu" (column 3) or pressing Special exits to main menu.
+    if self.state == Menu.MENU_STATE_CONFIRM and self.selected_item[1] != 3:
+      self.state = Menu.MENU_STATE_SELECTING
+
+  #----------------------------------------------------------------------------
+
+  def leaving(self):
+    super(TutorialMenu,self).leaving()
+    self.selected_item = (0,0)
+    self.current_page = TutorialMenu.PAGE_CONTROLS
 
   #----------------------------------------------------------------------------
 
@@ -3539,7 +4092,7 @@ class TutorialMenu(Menu):
 
   #----------------------------------------------------------------------------
 
-  ## Refreshes the text so that it always shows the current key mapping.
+  ## Refreshes the text so that it always shows the current key mapping and full effects reference.
 
   def update_text(self):
     lines = [TutorialMenu.LABEL_COLOR + "up to 4 players on the same keyboard, each one with its own keys",
@@ -3549,8 +4102,18 @@ class TutorialMenu(Menu):
       lines.append(self.action_line(action,action_description))
 
     lines.append("")
-    lines.append(TutorialMenu.LABEL_COLOR + "special = detonate or throw a bomb (needs the item)" +
-                 "   -   menu " + TutorialMenu.key_symbol(self.player_key_maps.get_menu_key_map()))
+    lines.append(TutorialMenu.LABEL_COLOR + "special = detonate or punch a bomb   |   2x bomb = throw or multibomb" +
+                 "   |   menu " + TutorialMenu.key_symbol(self.player_key_maps.get_menu_key_map()))
+    lines.append("")
+    lines.append("POWER-UPS:")
+    for item_code, name, badge, desc in TutorialMenu.POWERUP_GUIDE:
+      lines.append(name + " [" + badge + "]: " + desc)
+
+    lines.append("")
+    lines.append("SKULL CURSES (TEMPORARY EFFECTS):")
+    for disease_code in TutorialMenu.CURSE_ORDER:
+      info = Player.DISEASE_INFO[disease_code]
+      lines.append(info[0] + " [" + info[3] + "]: " + info[4])
 
     self.text = "\n".join(lines)
 
@@ -3747,8 +4310,8 @@ class Renderer(object):
     
   MAP_TILE_WIDTH = 50              ##< tile width in pixels
   MAP_TILE_HEIGHT = 45             ##< tile height in pixels
-  MAP_TILE_HALF_WIDTH = MAP_TILE_WIDTH / 2
-  MAP_TILE_HALF_HEIGHT = MAP_TILE_HEIGHT / 2
+  MAP_TILE_HALF_WIDTH = MAP_TILE_WIDTH // 2
+  MAP_TILE_HALF_HEIGHT = MAP_TILE_HEIGHT // 2
 
   PLAYER_SPRITE_CENTER = (30,80)   ##< player's feet (not geometrical) center of the sprite in pixels
   BOMB_SPRITE_CENTER = (22,33)
@@ -3764,9 +4327,21 @@ class Renderer(object):
   
   FONT_SMALL_SIZE = 12
   FONT_NORMAL_SIZE = 25
+  FONT_HUD_HEADER_SIZE = 14
+  FONT_HUD_TITLE_SIZE = 13
+  FONT_HUD_DESC_SIZE = 11
+  FONT_GUIDE_HEADER_SIZE = 18
+  FONT_GUIDE_CARD_TITLE_SIZE = 15
+  FONT_GUIDE_BODY_SIZE = 12
   MENU_LINE_SPACING = 10
   MENU_COLUMN_SPACING = 20                ##< horizontal gap between the columns of a table text
   MENU_FONT_COLOR = (255,255,255)
+
+  HUD_SIDEBAR_MIN_SCREEN_WIDTH = 1120
+  HUD_SIDEBAR_WIDTH = 276
+  HUD_SIDEBAR_GAP = 12
+  HUD_TOPBAR_HEIGHT_COMPACT = 70
+  HUD_TOPBAR_HEIGHT_TALL = 82
   
   SCROLLBAR_RELATIVE_POSITION = (-200,-50)
   SCROLLBAR_HEIGHT = 300
@@ -3783,8 +4358,16 @@ class Renderer(object):
     self.preview_map_name = ""
     self.preview_map_image = None
 
-    self.font_small = pygame.font.Font(os.path.join(Game.RESOURCE_PATH,"LibertySans.ttf"),Renderer.FONT_SMALL_SIZE)
-    self.font_normal = pygame.font.Font(os.path.join(Game.RESOURCE_PATH,"LibertySans.ttf"),Renderer.FONT_NORMAL_SIZE)
+    font_path = os.path.join(Game.RESOURCE_PATH,"LibertySans.ttf")
+    self.font_small = pygame.font.Font(font_path,Renderer.FONT_SMALL_SIZE)
+    self.font_normal = pygame.font.Font(font_path,Renderer.FONT_NORMAL_SIZE)
+    self.font_hud_header = pygame.font.Font(font_path,Renderer.FONT_HUD_HEADER_SIZE)
+    self.font_hud_title = pygame.font.Font(font_path,Renderer.FONT_HUD_TITLE_SIZE)
+    self.font_hud_desc = pygame.font.Font(font_path,Renderer.FONT_HUD_DESC_SIZE)
+    self.font_guide_header = pygame.font.Font(font_path,Renderer.FONT_GUIDE_HEADER_SIZE)
+    self.font_guide_card_title = pygame.font.Font(font_path,Renderer.FONT_GUIDE_CARD_TITLE_SIZE)
+    self.font_guide_body = pygame.font.Font(font_path,Renderer.FONT_GUIDE_BODY_SIZE)
+    self.hud_text_cache = {}
 
     self.previous_mouse_coordinates = (-1,-1)
 
@@ -3865,6 +4448,15 @@ class Renderer(object):
     self.item_images[GameMap.ITEM_BOXING_GLOVE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_boxing_glove.png"))
     self.item_images[GameMap.ITEM_DETONATOR] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_detonator.png"))
     self.item_images[GameMap.ITEM_THROWING_GLOVE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_throwing_glove.png"))
+
+    self.hud_item_icons_large = {}
+    self.hud_item_icons_compact = {}
+    self.guide_item_icons = {}
+    for item_code in self.item_images:
+      raw_item_surface = self.item_images[item_code].convert_alpha() if pygame.display.get_surface() != None else self.item_images[item_code]
+      self.hud_item_icons_large[item_code] = pygame.transform.smoothscale(raw_item_surface,(26,24))
+      self.hud_item_icons_compact[item_code] = pygame.transform.smoothscale(raw_item_surface,(20,18))
+      self.guide_item_icons[item_code] = pygame.transform.smoothscale(raw_item_surface,(38,34))
       
     # load/make gui images
     
@@ -4013,10 +4605,38 @@ class Renderer(object):
 
   #----------------------------------------------------------------------------
 
+  @staticmethod
+  def uses_sidebar_hud(screen_size=None):
+    if screen_size == None:
+      screen_size = Renderer.get_screen_size()
+    return screen_size[0] >= Renderer.HUD_SIDEBAR_MIN_SCREEN_WIDTH
+
+  #----------------------------------------------------------------------------
+
   @staticmethod  
   def get_map_render_position(): 
     screen_size = Renderer.get_screen_size()
-    return ((screen_size[0] - Renderer.MAP_BORDER_WIDTH * 2 - Renderer.MAP_TILE_WIDTH * GameMap.MAP_WIDTH) / 2,(screen_size[1] - Renderer.MAP_BORDER_WIDTH * 2 - Renderer.MAP_TILE_HEIGHT * GameMap.MAP_HEIGHT - 50) / 2)  
+    if screen_size[0] <= 0 or screen_size[1] <= 0:
+      return (0,0)
+
+    map_width_px = Renderer.MAP_BORDER_WIDTH * 2 + Renderer.MAP_TILE_WIDTH * GameMap.MAP_WIDTH
+    map_height_px = Renderer.MAP_BORDER_WIDTH * 2 + Renderer.MAP_TILE_HEIGHT * GameMap.MAP_HEIGHT
+
+    if Renderer.uses_sidebar_hud(screen_size):
+      total_width = map_width_px + Renderer.HUD_SIDEBAR_GAP + Renderer.HUD_SIDEBAR_WIDTH
+      map_x = max(4,(screen_size[0] - total_width) // 2)
+      map_y = max(8,(screen_size[1] - map_height_px - 68) // 2)
+      return (map_x,map_y)
+
+    map_x = (screen_size[0] - map_width_px) // 2
+    if screen_size[1] <= 720:
+      map_y = Renderer.HUD_TOPBAR_HEIGHT_COMPACT + 11
+    else:
+      topbar_bottom = Renderer.HUD_TOPBAR_HEIGHT_TALL + 10
+      remaining_h = screen_size[1] - topbar_bottom - 80
+      map_y = topbar_bottom + max(0,(remaining_h - map_height_px) // 2)
+
+    return (map_x,map_y)  
 
   #----------------------------------------------------------------------------
     
@@ -4128,7 +4748,14 @@ class Renderer(object):
         GameMap.ITEM_DISEASE]
       
       for item in items_to_check:
-        if player.get_item_count(item) or item == GameMap.ITEM_DISEASE and player.get_disease() != Player.DISEASE_NONE:
+        if item == GameMap.ITEM_DISEASE:
+          should_draw_icon = player.get_disease() != Player.DISEASE_NONE
+        elif item == GameMap.ITEM_DETONATOR:
+          should_draw_icon = player.has_active_detonator()
+        else:
+          should_draw_icon = player.get_item_count(item) > 0
+
+        if should_draw_icon:
           board_image.blit(self.icon_images[item],(x,y))
           x += self.icon_images[item].get_size()[0] + 1
  
@@ -4276,7 +4903,7 @@ class Renderer(object):
       for i in range(len(items[j])):
         item_coordinates.append((j,i))
     
-    if len(menu.get_text()) != 0:
+    if len(menu.get_text()) != 0 and not isinstance(menu,TutorialMenu):
       item_coordinates.append(0)       # this is the menu description text
 
     for menu_coordinates in item_coordinates:
@@ -4309,6 +4936,239 @@ class Renderer(object):
 
   #----------------------------------------------------------------------------
     
+  def __wrap_hud_text(self, font, text, max_width, max_lines=3):
+    words = text.split(" ")
+    lines = []
+    current = ""
+
+    for word in words:
+      candidate = word if len(current) == 0 else (current + " " + word)
+      if font.size(candidate)[0] <= max_width or len(current) == 0:
+        current = candidate
+      else:
+        lines.append(current)
+        current = word
+
+    if len(current) > 0:
+      lines.append(current)
+
+    if len(lines) <= max_lines:
+      return lines
+
+    truncated = lines[:max_lines]
+    truncated[-1] = self.__fit_hud_text(font,truncated[-1] + " " + " ".join(lines[max_lines:]),max_width)
+    return truncated
+
+  #----------------------------------------------------------------------------
+
+  def __draw_guide_entry_card(self, surface, rect, icon_item, title, badge, description, is_curse=False):
+    x, y, w, h = rect
+    if is_curse:
+      bg_col = (56,22,30)
+      border_col = (196,74,88)
+      title_col = (255,204,208)
+      badge_bg = (38,12,18)
+      badge_fg = (255,140,140)
+      desc_col = (238,212,216)
+    else:
+      bg_col = (36,43,54)
+      border_col = (84,132,188)
+      title_col = (236,244,255)
+      badge_bg = (22,28,38)
+      badge_fg = (112,222,255)
+      desc_col = (198,208,224)
+
+    pygame.draw.rect(surface,bg_col,pygame.Rect(x,y,w,h),border_radius=5)
+    pygame.draw.rect(surface,border_col,pygame.Rect(x,y,w,h),1,border_radius=5)
+
+    text_x = x + 10
+    icon_surf = self.guide_item_icons.get(icon_item,None) if icon_item != None else None
+    if icon_surf != None:
+      iw, ih = icon_surf.get_size()
+      iy = y + (h - ih) // 2
+      pygame.draw.rect(surface,(20,24,30),pygame.Rect(x + 7,iy - 3,iw + 6,ih + 6),border_radius=4)
+      pygame.draw.rect(surface,(68,78,96),pygame.Rect(x + 7,iy - 3,iw + 6,ih + 6),1,border_radius=4)
+      surface.blit(icon_surf,(x + 10,iy))
+      text_x = x + iw + 20
+
+    content_w = max(20,(x + w - 8) - text_x)
+
+    badge_surf = self.__get_cached_hud_text(self.font_hud_desc,badge,badge_fg)
+    bw, bh = badge_surf.get_size()
+    b_total_w = bw + 10
+    bx = x + w - 7 - b_total_w
+    by = y + 5
+    pygame.draw.rect(surface,badge_bg,pygame.Rect(bx,by,b_total_w,bh + 3),border_radius=3)
+    surface.blit(badge_surf,(bx + 5,by + 1))
+
+    title_max_w = max(30,content_w - b_total_w - 6)
+    t_str = self.__fit_hud_text(self.font_guide_card_title,title,title_max_w)
+    t_surf = self.__get_cached_hud_text(self.font_guide_card_title,t_str,title_col)
+    surface.blit(t_surf,(text_x,y + 4))
+
+    max_lines = 4 if h >= 98 else 3
+    line_step = 15 if h >= 98 else 14
+    wrapped = self.__wrap_hud_text(self.font_guide_body,description,content_w,max_lines=max_lines)
+    dy = y + 25
+    for line_str in wrapped:
+      if dy + 13 > y + h - 3:
+        break
+      l_surf = self.__get_cached_hud_text(self.font_guide_body,line_str,desc_col)
+      surface.blit(l_surf,(text_x,dy))
+      dy += line_step
+
+  #----------------------------------------------------------------------------
+
+  def __render_tutorial_guide(self, surface, tutorial_menu):
+    sw, sh = self.screen_resolution
+    panel_w = min(920,sw - 20)
+    panel_h = min(592,sh - 118)
+    px = (sw - panel_w) // 2
+    py = max(12,(sh - panel_h - 68) // 2)
+
+    panel = pygame.Surface((panel_w,panel_h),flags=pygame.SRCALPHA)
+    pygame.draw.rect(panel,(20,24,32,238),pygame.Rect(0,0,panel_w,panel_h),border_radius=8)
+    pygame.draw.rect(panel,(104,118,142,255),pygame.Rect(0,0,panel_w,panel_h),1,border_radius=8)
+
+    # Top title bar inside tutorial panel
+    pygame.draw.rect(panel,(32,38,50,255),pygame.Rect(2,2,panel_w - 4,34),border_radius=6)
+    page = tutorial_menu.get_current_page()
+    page_titles = (
+      "HOW TO PLAY  -  1 / 3 : CONTROLS & RULES",
+      "HOW TO PLAY  -  2 / 3 : POWER-UPS & ITEMS",
+      "HOW TO PLAY  -  3 / 3 : SKULL CURSES (TEMPORARY EFFECTS)"
+    )
+    hdr_surf = self.__get_cached_hud_text(self.font_guide_header,page_titles[page],(238,245,255))
+    panel.blit(hdr_surf,(14,8))
+
+    nav_hint = self.__get_cached_hud_text(self.font_hud_desc,"Use LEFT / RIGHT or Mouse to switch tabs",(156,174,200))
+    panel.blit(nav_hint,(panel_w - nav_hint.get_size()[0] - 14,12))
+
+    inner_x = 12
+    inner_w = panel_w - 24
+
+    if page == TutorialMenu.PAGE_CONTROLS:
+      sub = self.__get_cached_hud_text(self.font_hud_title,"Up to 4 players can share the same PC (keyboard / mouse). Customize bindings anytime in Settings -> Configure Controls.",(192,206,226))
+      panel.blit(sub,((panel_w - sub.get_size()[0]) // 2,44))
+
+      table_y = 70
+      row_h = 38
+      col_w = inner_w // 5
+      p_rgb = ((85,180,250),(95,242,110),(245,228,88),(245,110,168))
+
+      # Header row
+      pygame.draw.rect(panel,(36,44,58,255),pygame.Rect(inner_x,table_y,inner_w,32),border_radius=4)
+      act_hdr = self.__get_cached_hud_text(self.font_guide_card_title,"ACTION",(235,242,255))
+      panel.blit(act_hdr,(inner_x + 14,table_y + 7))
+      for p_i in range(Game.NUMBER_OF_CONTROLLED_PLAYERS):
+        p_hdr = self.__get_cached_hud_text(self.font_guide_card_title,"PLAYER " + str(p_i + 1),p_rgb[p_i])
+        cx = inner_x + (p_i + 1) * col_w + (col_w - p_hdr.get_size()[0]) // 2
+        panel.blit(p_hdr,(cx,table_y + 7))
+
+      ry = table_y + 36
+      rows_data = list(TutorialMenu.TUTORIAL_ACTIONS) + [("double_bomb","double-tap bomb")]
+      for r_idx, (act_code, act_label) in enumerate(rows_data):
+        row_bg = (28,33,44,255) if r_idx % 2 == 0 else (33,39,52,255)
+        pygame.draw.rect(panel,row_bg,pygame.Rect(inner_x,ry,inner_w,row_h - 3),border_radius=3)
+        lbl_surf = self.__get_cached_hud_text(self.font_hud_header,act_label.upper(),(228,236,248))
+        panel.blit(lbl_surf,(inner_x + 14,ry + 9))
+
+        for p_i in range(Game.NUMBER_OF_CONTROLLED_PLAYERS):
+          p_map = tutorial_menu.player_key_maps.get_players_key_mapping(p_i)
+          if act_code == "double_bomb":
+            k_str = "2x " + TutorialMenu.key_symbol(p_map[PlayerKeyMaps.ACTION_BOMB])
+          else:
+            k_str = TutorialMenu.key_symbol(p_map[act_code])
+          k_surf = self.__get_cached_hud_text(self.font_hud_header,k_str,p_rgb[p_i])
+          cx = inner_x + (p_i + 1) * col_w + (col_w - k_surf.get_size()[0]) // 2
+          panel.blit(k_surf,(cx,ry + 9))
+        ry += row_h
+
+      # Bottom info cards on Controls tab
+      box_y = ry + 10
+      box_h = max(84,panel_h - box_y - 12)
+      half_w = (inner_w - 10) // 2
+      menu_key_str = TutorialMenu.key_symbol(tutorial_menu.player_key_maps.get_menu_key_map())
+
+      self.__draw_guide_entry_card(
+        panel,
+        (inner_x,box_y,half_w,box_h),
+        GameMap.ITEM_BOMB,
+        "Core Rules & Arena Hazards",
+        "Pause: " + menu_key_str,
+        "Blast breakable blocks to uncover items and eliminate enemy teams. Watch out for special tiles: Lava kills on contact, Teleports warp you across the map, Trampolines launch you 3 tiles away, and Arrows redirect rolling bombs!"
+      )
+      self.__draw_guide_entry_card(
+        panel,
+        (inner_x + half_w + 10,box_y,half_w,box_h),
+        GameMap.ITEM_DETONATOR,
+        "On-Screen Active Effects HUD",
+        "Always Visible",
+        "Every power-up and temporary curse you collect stays visible on your HUD with a description, key hint, and live countdown bar. Switch to the POWER-UPS and SKULL CURSES tabs below to inspect every effect in detail!"
+      )
+
+    elif page == TutorialMenu.PAGE_POWERUPS:
+      banner_rect = pygame.Rect(inner_x,42,inner_w,26)
+      pygame.draw.rect(panel,(30,44,62,255),banner_rect,border_radius=4)
+      b_txt = self.__get_cached_hud_text(self.font_hud_title,"Destroy blocks to find Power-Ups. Upgrades last for the current round; eliminated players drop their items back onto the map after 3s.",(186,220,255))
+      panel.blit(b_txt,((panel_w - b_txt.get_size()[0]) // 2,47))
+
+      grid_y = 74
+      avail_h = panel_h - grid_y - 10
+      cols = 2
+      rows = 6
+      gap_x = 10
+      gap_y = 6
+      card_w = (inner_w - gap_x) // cols
+      card_h = (avail_h - gap_y * (rows - 1)) // rows
+
+      entries = list(TutorialMenu.POWERUP_GUIDE) + [(
+        None,
+        "Death Drop & Item Destruction",
+        "Arena Rule",
+        "Flames and rolling/landing bombs destroy exposed items on the floor! When a player dies, all items they carried scatter randomly across empty floor tiles 3 seconds later."
+      )]
+
+      for idx, (item_code, name, badge, desc) in enumerate(entries[:12]):
+        col = idx % cols
+        row = idx // cols
+        cx = inner_x + col * (card_w + gap_x)
+        cy = grid_y + row * (card_h + gap_y)
+        self.__draw_guide_entry_card(panel,(cx,cy,card_w,card_h),item_code,name,badge,desc,is_curse=False)
+
+    else:
+      # PAGE_CURSES
+      banner_rect = pygame.Rect(inner_x,42,inner_w,38)
+      pygame.draw.rect(panel,(64,22,30,255),banner_rect,border_radius=4)
+      pygame.draw.rect(panel,(190,70,82,255),banner_rect,1,border_radius=4)
+      b1 = self.__get_cached_hud_text(self.font_hud_title,"Picking up a Skull (Disease) inflicts 1 of 8 random negative effects below!",(255,205,210))
+      b2 = self.__get_cached_hud_text(self.font_hud_desc,"CONTAGION RULE: All 20-second personal curses spread on contact - touch a healthy player to infect them with your remaining curse timer!",(245,180,186))
+      panel.blit(b1,((panel_w - b1.get_size()[0]) // 2,45))
+      panel.blit(b2,((panel_w - b2.get_size()[0]) // 2,62))
+
+      grid_y = 88
+      avail_h = panel_h - grid_y - 10
+      cols = 2
+      rows = 4
+      gap_x = 10
+      gap_y = 8
+      card_w = (inner_w - gap_x) // cols
+      card_h = (avail_h - gap_y * (rows - 1)) // rows
+
+      for idx, disease_code in enumerate(TutorialMenu.CURSE_ORDER):
+        info = Player.DISEASE_INFO[disease_code]
+        col = idx % cols
+        row = idx // cols
+        cx = inner_x + col * (card_w + gap_x)
+        cy = grid_y + row * (card_h + gap_y)
+        detail = info[4] + " (Map tag: " + info[1] + ")"
+        self.__draw_guide_entry_card(panel,(cx,cy,card_w,card_h),GameMap.ITEM_DISEASE,info[0],info[3],detail,is_curse=True)
+
+    surface.blit(panel,(px,py))
+    return py + panel_h + 14
+
+  #----------------------------------------------------------------------------
+    
   def render_menu(self, menu_to_render, game):
     result = pygame.Surface(self.screen_resolution)
     
@@ -4332,14 +5192,14 @@ class Renderer(object):
       for player_info in self.party_players:           # draw players
         player_coords = (self.screen_center[0] + player_info[0][0],self.screen_center[1] + player_info[0][1])     
         
-        player_direction = (int((pygame.time.get_ticks() + player_info[2]) / 150)) % 4
+        player_direction = ((pygame.time.get_ticks() + player_info[2]) // 150) % 4
         
         if not player_info[3]:
           player_direction = 3 - player_direction
         
         direction_string = ("up","right","down","left")[player_direction]
         
-        if int(pygame.time.get_ticks() / 500) % 2 == 0:
+        if (pygame.time.get_ticks() // 500) % 2 == 0:
           direction_string = "box " + direction_string
         
         result.blit(self.player_images[player_info[1]][direction_string],player_coords)
@@ -4370,22 +5230,27 @@ class Renderer(object):
     
     # render menu description text
     
-    y = self.screen_center[1] + Renderer.MENU_DESCRIPTION_Y_OFFSET
-    
-    if len(menu_to_render.get_text()) != 0:
-      result.blit(self.menu_item_images[0][1],(self.screen_center[0] - self.menu_item_images[0][1].get_size()[0] // 2,y))    # menu description text image is at index 0      
-      y += self.menu_item_images[0][1].get_size()[1] + Renderer.MENU_LINE_SPACING * 2
+    is_tutorial_menu = isinstance(menu_to_render,TutorialMenu)
+
+    if is_tutorial_menu:
+      y = self.__render_tutorial_guide(result,menu_to_render)
+    else:
+      y = self.screen_center[1] + Renderer.MENU_DESCRIPTION_Y_OFFSET
+      
+      if len(menu_to_render.get_text()) != 0:
+        result.blit(self.menu_item_images[0][1],(self.screen_center[0] - self.menu_item_images[0][1].get_size()[0] // 2,y))    # menu description text image is at index 0      
+        y += self.menu_item_images[0][1].get_size()[1] + Renderer.MENU_LINE_SPACING * 2
     
     menu_items = menu_to_render.get_items()
     
     columns = len(menu_items)   # how many columns there are
     
-    column_x_space = 150
+    column_x_space = 220 if is_tutorial_menu else 150
     
     if columns % 2 == 0:
-      xs = [self.screen_center[0] + i * column_x_space - ((columns - 1) * column_x_space / 2) for i in range(columns)] # even number of columns
+      xs = [self.screen_center[0] + i * column_x_space - ((columns - 1) * column_x_space // 2) for i in range(columns)] # even number of columns
     else:
-      xs = [self.screen_center[0] + (i - columns / 2) * column_x_space for i in range(columns)]
+      xs = [self.screen_center[0] + (i - columns // 2) * column_x_space for i in range(columns)]
     
     selected_coordinates = menu_to_render.get_selected_item()
     
@@ -4429,6 +5294,9 @@ class Renderer(object):
           item_image = pygame.transform.scale(item_image,(int(scale * item_image.get_size()[0]),int(scale * item_image.get_size()[1])))
           x = xs[j] - item_image.get_size()[0] // 2
           pygame.draw.rect(result,(255,0,0),pygame.Rect(x - 4,y - 2,item_image.get_size()[0] + 8,item_image.get_size()[1] + 4))
+        elif is_tutorial_menu and j == menu_to_render.get_current_page():
+          pygame.draw.rect(result,(55,95,155),pygame.Rect(x - 4,y - 2,item_image.get_size()[0] + 8,item_image.get_size()[1] + 4),border_radius=4)
+          pygame.draw.rect(result,(120,185,255),pygame.Rect(x - 4,y - 2,item_image.get_size()[0] + 8,item_image.get_size()[1] + 4),1,border_radius=4)
         
         result.blit(item_image,(x,y))
         
@@ -4455,13 +5323,13 @@ class Renderer(object):
     if menu_to_render.get_state() == Menu.MENU_STATE_CONFIRM_PROMPT:
       width = 120
       height = 80
-      x = self.screen_center[0] - width / 2
-      y = self.screen_center[1] - height / 2
+      x = self.screen_center[0] - width // 2
+      y = self.screen_center[1] - height // 2
       
       pygame.draw.rect(result,(0,0,0),pygame.Rect(x,y,width,height))
       pygame.draw.rect(result,(255,255,255),pygame.Rect(x,y,width,height),1)
       
-      text_image = pygame.transform.rotate(self.gui_images["prompt"],math.sin(pygame.time.get_ticks() / 100) * 5)
+      text_image = pygame.transform.rotate(self.gui_images["prompt"],math.sin(pygame.time.get_ticks() / 100.0) * 5)
       
       x = self.screen_center[0] - text_image.get_size()[0] // 2
       y = self.screen_center[1] - text_image.get_size()[1] // 2
@@ -4500,7 +5368,7 @@ class Renderer(object):
       self.preview_map_name = map_filename
       
       tile_size = 7
-      tile_half_size = tile_size / 2
+      tile_half_size = tile_size // 2
     
       map_info_border_size = 5
     
@@ -4624,7 +5492,7 @@ class Renderer(object):
       
     game_info_text = self.render_text(self.font_small,"game " + str(game_info[0]) + " of " + str(game_info[1]),(255,255,255))
 
-    self.prerendered_map_background.blit(game_info_text,((self.prerendered_map_background.get_size()[0] - game_info_text.get_size()[0]) / 2,self.prerendered_map_background.get_size()[1] - game_info_text.get_size()[1]))
+    self.prerendered_map_background.blit(game_info_text,((self.prerendered_map_background.get_size()[0] - game_info_text.get_size()[0]) // 2,self.prerendered_map_background.get_size()[1] - game_info_text.get_size()[1]))
 
     self.prerendered_map = map_to_render
 
@@ -4728,7 +5596,353 @@ class Renderer(object):
 
   #----------------------------------------------------------------------------
 
-  def render_map(self, map_to_render):
+  def __get_cached_hud_text(self, font, text, color):
+    cache_key = (id(font),text,color)
+    if cache_key in self.hud_text_cache:
+      return self.hud_text_cache[cache_key]
+
+    if len(self.hud_text_cache) > 768:
+      self.hud_text_cache.clear()
+
+    rendered = font.render(text,True,color)
+    self.hud_text_cache[cache_key] = rendered
+    return rendered
+
+  #----------------------------------------------------------------------------
+
+  def __fit_hud_text(self, font, text, max_width):
+    if max_width <= 8:
+      return ""
+    if font.size(text)[0] <= max_width:
+      return text
+
+    trimmed = text
+    while len(trimmed) > 1 and font.size(trimmed + "..")[0] > max_width:
+      trimmed = trimmed[:-1]
+    return trimmed + ".."
+
+  #----------------------------------------------------------------------------
+
+  def __get_readable_player_color(self, color_index):
+    if color_index == Game.COLOR_BLACK:
+      return (165,172,184)
+    return Renderer.lighten_color(Renderer.COLOR_RGB_VALUES[color_index],45)
+
+  #----------------------------------------------------------------------------
+
+  def __draw_effect_card(self, surface, rect, effect, compact=False):
+    x, y, w, h = rect
+    ticks = pygame.time.get_ticks()
+    pulse = (math.sin(ticks / 140.0) + 1.0) / 2.0
+    is_neg = effect["is_negative"]
+    highlight = effect["highlight"]
+
+    if is_neg:
+      bg_color = (int(64 + 22 * pulse),24,32)
+      border_color = (int(215 + 40 * pulse),int(70 + 35 * pulse),80)
+      title_color = (255,200,200)
+      desc_color = (242,214,218)
+      badge_bg = (42,14,20)
+      badge_fg = (255,125,125)
+    else:
+      glow = int(38 * highlight * (0.6 + 0.4 * pulse))
+      bg_color = (min(255,40 + glow // 2),min(255,47 + glow // 2),min(255,58 + glow))
+      if highlight > 0.05:
+        border_color = (min(255,int(130 + 125 * pulse)),min(255,int(195 + 50 * pulse)),255)
+      else:
+        border_color = (82,136,192)
+      title_color = (240,246,255)
+      desc_color = (186,198,214)
+      badge_bg = (24,31,42)
+      badge_fg = (255,220,95) if effect["is_timed"] else (112,224,255)
+
+    card_rect = pygame.Rect(x,y,w,h)
+    pygame.draw.rect(surface,bg_color,card_rect,border_radius=4)
+    pygame.draw.rect(surface,border_color,card_rect,1,border_radius=4)
+
+    icon_map = self.hud_item_icons_compact if (compact or h < 31) else self.hud_item_icons_large
+    icon_surf = icon_map.get(effect["icon_item"],None)
+    text_x = x + 5
+
+    if icon_surf != None:
+      iw, ih = icon_surf.get_size()
+      icon_y = y + (h - (3 if effect["is_timed"] else 0) - ih) // 2
+      icon_slot = pygame.Rect(x + 4,max(y + 2,icon_y - 1),iw + 2,ih + 2)
+      pygame.draw.rect(surface,(24,27,34),icon_slot,border_radius=3)
+      surface.blit(icon_surf,(x + 5,max(y + 3,icon_y)))
+      text_x = x + iw + 10
+
+    content_w = max(10,(x + w - 4) - text_x)
+
+    badge_text = effect["badge"]
+    badge_surf = self.__get_cached_hud_text(self.font_hud_desc,badge_text,badge_fg)
+    bw, bh = badge_surf.get_size()
+    badge_pad_x = 4
+    badge_total_w = bw + badge_pad_x * 2
+
+    if badge_total_w < content_w - 28:
+      bx = x + w - 4 - badge_total_w
+      by = y + 2
+      pygame.draw.rect(surface,badge_bg,pygame.Rect(bx,by,badge_total_w,bh + 2),border_radius=3)
+      surface.blit(badge_surf,(bx + badge_pad_x,by + 1))
+      title_max_w = content_w - badge_total_w - 4
+    else:
+      title_max_w = content_w
+
+    fitted_title = self.__fit_hud_text(self.font_hud_title,effect["name"],title_max_w)
+    if len(fitted_title) > 0:
+      title_surf = self.__get_cached_hud_text(self.font_hud_title,fitted_title,title_color)
+      surface.blit(title_surf,(text_x,y + 2))
+
+    if h >= 28:
+      desc_y = y + (14 if (h < 34 and effect["is_timed"]) else (16 if h < 36 else 18))
+      fitted_desc = self.__fit_hud_text(self.font_hud_desc,effect["description"],content_w)
+      if len(fitted_desc) > 0:
+        desc_surf = self.__get_cached_hud_text(self.font_hud_desc,fitted_desc,desc_color)
+        surface.blit(desc_surf,(text_x,desc_y))
+
+    if effect["is_timed"]:
+      bar_x = x + 3
+      bar_y = y + h - 3
+      bar_w = max(4,w - 6)
+      pygame.draw.rect(surface,(20,22,28),pygame.Rect(bar_x,bar_y,bar_w,2))
+      fill_w = int(round(bar_w * max(0.0,min(1.0,effect["progress"]))))
+      if fill_w > 0:
+        if is_neg:
+          bar_color = (255,80,80) if effect["progress"] < 0.3 else (255,140,70)
+        else:
+          bar_color = (255,90,80) if effect["progress"] < 0.25 else ((255,205,75) if effect["progress"] < 0.55 else (80,225,155))
+        pygame.draw.rect(surface,bar_color,pygame.Rect(bar_x,bar_y,fill_w,2))
+
+  #----------------------------------------------------------------------------
+
+  def __get_hud_target_players(self, map_to_render):
+    human_players = map_to_render.get_human_players()
+    if len(human_players) > 0:
+      return human_players
+    all_players = map_to_render.get_players()
+    return [all_players[0]] if len(all_players) > 0 else []
+
+  #----------------------------------------------------------------------------
+
+  def __get_player_hud_label(self, player):
+    color_name = Game.COLOR_NAMES[player.get_number()].upper()
+    if player.is_human_controlled():
+      return "P" + str(player.get_controller_number() + 1) + " " + color_name
+    return "AI " + color_name
+
+  #----------------------------------------------------------------------------
+
+  def __render_powerup_hud_sidebar(self, surface, map_to_render, key_maps, target_players):
+    sx = self.map_render_location[0] + self.prerendered_map_background.get_size()[0] + Renderer.HUD_SIDEBAR_GAP
+    sy = self.map_render_location[1] + 6
+    sw = Renderer.HUD_SIDEBAR_WIDTH
+    sh = min(self.screen_resolution[1] - sy - 10,max(556,self.prerendered_map_background.get_size()[1] - 12))
+
+    panel_surf = pygame.Surface((sw,sh),flags=pygame.SRCALPHA)
+    pygame.draw.rect(panel_surf,(26,29,36,235),pygame.Rect(0,0,sw,sh),border_radius=6)
+    pygame.draw.rect(panel_surf,(98,106,122,255),pygame.Rect(0,0,sw,sh),1,border_radius=6)
+
+    header_rect = pygame.Rect(1,1,sw - 2,22)
+    pygame.draw.rect(panel_surf,(38,43,54,255),header_rect,border_radius=5)
+    header_surf = self.__get_cached_hud_text(self.font_hud_header,"POWER-UPS & ACTIVE EFFECTS",(235,242,255))
+    panel_surf.blit(header_surf,((sw - header_surf.get_size()[0]) // 2,4))
+
+    section_top = 27
+    available_h = sh - section_top - 6
+    num_players = max(1,len(target_players))
+    section_h = available_h // num_players
+    compact_cards = num_players > 1
+
+    for idx in range(len(target_players)):
+      player = target_players[idx]
+      py = section_top + idx * section_h
+      player_color = self.__get_readable_player_color(player.get_number())
+
+      if idx > 0:
+        pygame.draw.line(panel_surf,(68,74,88),(8,py - 2),(sw - 8,py - 2),1)
+
+      pygame.draw.circle(panel_surf,player_color,(13,py + 8),4)
+      label_surf = self.__get_cached_hud_text(self.font_hud_title,self.__get_player_hud_label(player),player_color)
+      panel_surf.blit(label_surf,(22,py + 1))
+
+      effects = [] if player.is_dead() else player.get_active_effects(map_to_render,key_maps)
+      status_str = "OUT" if player.is_dead() else (str(len(effects)) + " active")
+      status_color = (235,95,95) if player.is_dead() else (150,162,180)
+      status_surf = self.__get_cached_hud_text(self.font_hud_desc,status_str,status_color)
+      panel_surf.blit(status_surf,(sw - status_surf.get_size()[0] - 8,py + 2))
+
+      cards_y = py + 18
+      cards_max_y = py + section_h - 4
+
+      if player.is_dead():
+        msg = self.__get_cached_hud_text(self.font_hud_desc,"Eliminated - power-ups dropped",(180,120,125))
+        panel_surf.blit(msg,(10,cards_y + 4))
+        continue
+
+      if len(effects) == 0:
+        msg1 = self.__get_cached_hud_text(self.font_hud_desc,"No active power-ups or curses.",(150,160,176))
+        panel_surf.blit(msg1,(10,cards_y + 4))
+        if not compact_cards:
+          msg2 = self.__get_cached_hud_text(self.font_hud_desc,"Break blocks to collect items!",(125,136,154))
+          panel_surf.blit(msg2,(10,cards_y + 18))
+        continue
+
+      card_h = 33 if compact_cards else 40
+      card_gap = 4
+      if cards_y + len(effects) * (card_h + card_gap) > cards_max_y and card_h > 31:
+        card_h = 32
+        card_gap = 3
+
+      for eff in effects:
+        if cards_y + card_h > cards_max_y:
+          more_surf = self.__get_cached_hud_text(self.font_hud_desc,"+ more active effects...",(170,185,205))
+          panel_surf.blit(more_surf,(10,max(py + 18,cards_max_y - 13)))
+          break
+        self.__draw_effect_card(panel_surf,(6,cards_y,sw - 12,card_h),eff,compact=compact_cards)
+        cards_y += card_h + card_gap
+
+    surface.blit(panel_surf,(sx,sy))
+
+  #----------------------------------------------------------------------------
+
+  def __render_powerup_hud_topbar(self, surface, map_to_render, key_maps, target_players):
+    tx = 8
+    ty = 3
+    tw = self.screen_resolution[0] - 16
+    th = Renderer.HUD_TOPBAR_HEIGHT_COMPACT if self.screen_resolution[1] <= 720 else Renderer.HUD_TOPBAR_HEIGHT_TALL
+
+    panel_surf = pygame.Surface((tw,th),flags=pygame.SRCALPHA)
+    pygame.draw.rect(panel_surf,(26,29,36,236),pygame.Rect(0,0,tw,th),border_radius=6)
+    pygame.draw.rect(panel_surf,(98,106,122,255),pygame.Rect(0,0,tw,th),1,border_radius=6)
+
+    if len(target_players) == 1:
+      player = target_players[0]
+      player_color = self.__get_readable_player_color(player.get_number())
+      effects = [] if player.is_dead() else player.get_active_effects(map_to_render,key_maps)
+
+      left_w = 88
+      pygame.draw.rect(panel_surf,(36,41,52,255),pygame.Rect(3,3,left_w,th - 6),border_radius=4)
+      pygame.draw.line(panel_surf,(76,84,100),(left_w + 5,5),(left_w + 5,th - 5),1)
+
+      h1 = self.__get_cached_hud_text(self.font_hud_title,"ACTIVE",(228,236,250))
+      h2 = self.__get_cached_hud_text(self.font_hud_title,"EFFECTS",(228,236,250))
+      panel_surf.blit(h1,((left_w + 6 - h1.get_size()[0]) // 2,5))
+      panel_surf.blit(h2,((left_w + 6 - h2.get_size()[0]) // 2,18))
+
+      p_label = self.__fit_hud_text(self.font_hud_desc,self.__get_player_hud_label(player),left_w - 8)
+      p_surf = self.__get_cached_hud_text(self.font_hud_desc,p_label,player_color)
+      panel_surf.blit(p_surf,((left_w + 6 - p_surf.get_size()[0]) // 2,35))
+
+      count_text = "ELIMINATED" if player.is_dead() else (str(len(effects)) + " active")
+      count_col = (240,95,95) if player.is_dead() else (145,160,180)
+      c_surf = self.__get_cached_hud_text(self.font_hud_desc,count_text,count_col)
+      panel_surf.blit(c_surf,((left_w + 6 - c_surf.get_size()[0]) // 2,50))
+
+      grid_x = left_w + 10
+      grid_w = tw - grid_x - 5
+
+      if player.is_dead():
+        msg = self.__get_cached_hud_text(self.font_hud_title,"Player eliminated - collected power-ups were dropped on the map.",(215,135,140))
+        panel_surf.blit(msg,(grid_x + 12,(th - msg.get_size()[1]) // 2))
+      elif len(effects) == 0:
+        fitted = self.__fit_hud_text(self.font_hud_title,"No active power-ups or curses yet - destroy blocks to collect items and see what they do!",grid_w - 16)
+        msg = self.__get_cached_hud_text(self.font_hud_title,fitted,(165,176,194))
+        panel_surf.blit(msg,(grid_x + 10,(th - msg.get_size()[1]) // 2))
+      else:
+        cols = 5 if len(effects) > 8 else 4
+        rows = 2
+        gap_x = 4
+        gap_y = 4
+        card_w = (grid_w - gap_x * (cols - 1)) // cols
+        card_h = (th - 8 - gap_y) // rows
+
+        for idx in range(min(len(effects),cols * rows)):
+          col = idx % cols
+          row = idx // cols
+          cx = grid_x + col * (card_w + gap_x)
+          cy = 4 + row * (card_h + gap_y)
+          self.__draw_effect_card(panel_surf,(cx,cy,card_w,card_h),effects[idx],compact=(cols >= 5))
+    else:
+      # Multiple local human players sharing the top HUD bar
+      num_p = len(target_players)
+      zone_w = (tw - 6) // num_p
+      for p_idx in range(num_p):
+        player = target_players[p_idx]
+        zx = 3 + p_idx * zone_w
+        zw = zone_w - 3
+        if p_idx > 0:
+          pygame.draw.line(panel_surf,(72,80,96),(zx - 2,4),(zx - 2,th - 4),1)
+
+        p_color = self.__get_readable_player_color(player.get_number())
+        effects = [] if player.is_dead() else player.get_active_effects(map_to_render,key_maps)
+        hdr = self.__get_player_hud_label(player) + (" [OUT]" if player.is_dead() else "")
+        hdr_surf = self.__get_cached_hud_text(self.font_hud_desc,self.__fit_hud_text(self.font_hud_desc,hdr,zw - 8),p_color)
+        panel_surf.blit(hdr_surf,(zx + 4,2))
+
+        if player.is_dead() or len(effects) == 0:
+          empty_str = "Eliminated" if player.is_dead() else "No active effects"
+          e_surf = self.__get_cached_hud_text(self.font_hud_desc,empty_str,(140,150,166))
+          panel_surf.blit(e_surf,(zx + 4,22))
+          continue
+
+        cols = 2 if num_p == 2 else 1
+        rows = 2
+        card_w = (zw - 4 - (cols - 1) * 3) // cols
+        card_h = (th - 19 - 3) // rows
+        for idx in range(min(len(effects),cols * rows)):
+          col = idx % cols
+          row = idx // cols
+          cx = zx + 2 + col * (card_w + 3)
+          cy = 16 + row * (card_h + 3)
+          self.__draw_effect_card(panel_surf,(cx,cy,card_w,card_h),effects[idx],compact=True)
+
+    surface.blit(panel_surf,(tx,ty))
+
+  #----------------------------------------------------------------------------
+
+  def __render_powerup_hud(self, surface, map_to_render, key_maps=None):
+    if self.screen_resolution[0] <= 0 or self.screen_resolution[1] <= 0:
+      return
+
+    target_players = self.__get_hud_target_players(map_to_render)
+    if len(target_players) == 0:
+      return
+
+    if Renderer.uses_sidebar_hud(self.screen_resolution):
+      self.__render_powerup_hud_sidebar(surface,map_to_render,key_maps,target_players)
+    else:
+      self.__render_powerup_hud_topbar(surface,map_to_render,key_maps,target_players)
+
+  #----------------------------------------------------------------------------
+
+  def __render_overhead_curse_labels(self, surface, overhead_labels):
+    ticks = pygame.time.get_ticks()
+    pulse = (math.sin(ticks / 120.0) + 1.0) / 2.0
+    min_top_y = 2
+    if not Renderer.uses_sidebar_hud(self.screen_resolution):
+      topbar_h = Renderer.HUD_TOPBAR_HEIGHT_COMPACT if self.screen_resolution[1] <= 720 else Renderer.HUD_TOPBAR_HEIGHT_TALL
+      min_top_y = topbar_h + 5
+
+    for item in overhead_labels:
+      label_text, center_x, top_y, bottom_y = item
+      text_surf = self.__get_cached_hud_text(self.font_hud_desc,label_text,(255,220,220))
+      tw, th = text_surf.get_size()
+      pill_w = tw + 8
+      pill_h = th + 2
+      px = max(2,min(self.screen_resolution[0] - pill_w - 2,center_x - pill_w // 2))
+      py = top_y - pill_h - 1
+      if py < min_top_y:
+        py = bottom_y + 2
+
+      pill_rect = pygame.Rect(px,py,pill_w,pill_h)
+      pygame.draw.rect(surface,(55,14,22),pill_rect,border_radius=3)
+      pygame.draw.rect(surface,(int(210 + 45 * pulse),75,85),pill_rect,1,border_radius=3)
+      surface.blit(text_surf,(px + 4,py + 1))
+
+  #----------------------------------------------------------------------------
+
+  def render_map(self, map_to_render, key_maps=None):
     result = pygame.Surface(self.screen_resolution)
     
     self.menu_background_image = None             # unload unneccessarry images
@@ -4765,6 +5979,7 @@ class Renderer(object):
     
     line_number = 0
     object_to_render_index = 0
+    overhead_curse_labels = []
     
     flame_animation_frame = (pygame.time.get_ticks() // 100) % 2
     
@@ -4804,6 +6019,11 @@ class Renderer(object):
         
         for additional_image in overlay_images:
           result.blit(additional_image,render_position)
+
+        if isinstance(object_to_render,Player):
+          overhead_status = object_to_render.get_overhead_status()
+          if overhead_status != None:
+            overhead_curse_labels.append((overhead_status[0],render_position[0] + image_to_render.get_size()[0] // 2,render_position[1] + 4,render_position[1] + image_to_render.get_size()[1] - 4))
       
         object_to_render_index += 1
             
@@ -4833,6 +6053,9 @@ class Renderer(object):
   
       y += Renderer.MAP_TILE_HEIGHT
       line_number += 1
+
+    if len(overhead_curse_labels) > 0:
+      self.__render_overhead_curse_labels(result,overhead_curse_labels)
       
     # update animations
     
@@ -4850,7 +6073,13 @@ class Renderer(object):
     players_by_numbers = map_to_render.get_players_by_numbers()
       
     x = self.map_render_location[0] + 12
-    y = self.map_render_location[1] + self.prerendered_map_background.get_size()[1] + 20
+    map_bottom_y = self.map_render_location[1] + self.prerendered_map_background.get_size()[1]
+    board_height = self.gui_images["info board"].get_size()[1]
+    available_below = self.screen_resolution[1] - map_bottom_y
+    if available_below < board_height + 24:
+      y = max(map_bottom_y - 4,self.screen_resolution[1] - board_height - 4)
+    else:
+      y = map_bottom_y + 16
       
     for i in players_by_numbers:
       if players_by_numbers[i] == None or self.player_info_board_images[i] == None:
@@ -4870,25 +6099,42 @@ class Renderer(object):
     profiler.measure_start("map rend. earthquake")
 
     if map_to_render.earthquake_is_active(): # shaking effect
-      random_scale = random.uniform(0.99,1.01)
-      result = pygame.transform.rotate(result,random.uniform(-4,4))
+      rotated = pygame.transform.rotate(result,random.uniform(-4,4))
+      shaken_surface = pygame.Surface(self.screen_resolution)
+      shaken_surface.blit(rotated,((self.screen_resolution[0] - rotated.get_size()[0]) // 2,(self.screen_resolution[1] - rotated.get_size()[1]) // 2))
+      result = shaken_surface
    
     profiler.measure_stop("map rend. earthquake")
+
+    profiler.measure_start("map rend. hud")
+    self.__render_powerup_hud(result,map_to_render,key_maps)
+    profiler.measure_stop("map rend. hud")
    
     time_left = map_to_render.get_time_left()
 
     if time_left != None:                    # time limit
       seconds_left = int(math.ceil(time_left / 1000.0))
-      time_left_color = (255,50,50) if seconds_left <= 10 else (255,255,255)
-      time_left_text = self.render_text(self.font_normal,"%d:%02d" % (seconds_left // 60,seconds_left % 60),time_left_color)
-      result.blit(time_left_text,(self.screen_center[0] - time_left_text.get_size()[0] // 2,max(0,self.map_render_location[1] - time_left_text.get_size()[1])))
+      time_left_color = (255,65,65) if seconds_left <= 10 else (255,255,255)
+      time_left_text = self.render_text(self.font_guide_header if not Renderer.uses_sidebar_hud(self.screen_resolution) else self.font_normal,"%d:%02d" % (seconds_left // 60,seconds_left % 60),time_left_color)
+      map_center_x = self.map_render_location[0] + self.prerendered_map_background.get_size()[0] // 2
+      if Renderer.uses_sidebar_hud(self.screen_resolution):
+        timer_y = max(2,self.map_render_location[1] - time_left_text.get_size()[1] + 6)
+      else:
+        timer_y = self.map_render_location[1] + 8
+      timer_x = map_center_x - time_left_text.get_size()[0] // 2
+      pill_rect = pygame.Rect(timer_x - 8,timer_y - 1,time_left_text.get_size()[0] + 16,time_left_text.get_size()[1] + 2)
+      pygame.draw.rect(result,(22,25,32),pill_rect,border_radius=4)
+      pygame.draw.rect(result,(215,75,75) if seconds_left <= 10 else (95,105,125),pill_rect,1,border_radius=4)
+      result.blit(time_left_text,(timer_x,timer_y))
 
     if map_to_render.get_state() == GameMap.STATE_WAITING_TO_PLAY:
       third = GameMap.START_GAME_AFTER // 3
       
-      countdown_image_index = max(3 - map_to_render.get_map_time() // third,1)
+      countdown_image_index = int(min(3,max(3 - map_to_render.get_map_time() // third,1)))
       countdown_image = self.gui_images["countdown"][countdown_image_index]
-      countdown_position = (self.screen_center[0] - countdown_image.get_size()[0] // 2,self.screen_center[1] - countdown_image.get_size()[1] // 2)
+      map_cx = self.map_render_location[0] + self.prerendered_map_background.get_size()[0] // 2
+      map_cy = self.map_render_location[1] + self.prerendered_map_background.get_size()[1] // 2
+      countdown_position = (map_cx - countdown_image.get_size()[0] // 2,map_cy - countdown_image.get_size()[1] // 2)
       
       result.blit(countdown_image,countdown_position)
    
@@ -5741,7 +6987,7 @@ class Game(object):
         self.sound_player.process_events(self.game_map.get_and_clear_sound_events())           # play sounds
         
         profiler.measure_start("map rend.")
-        self.screen.blit(self.renderer.render_map(self.game_map),(0,0)) 
+        self.screen.blit(self.renderer.render_map(self.game_map,self.player_key_maps),(0,0)) 
         profiler.measure_stop("map rend.")
         
         profiler.measure_start("sim.")
@@ -5929,8 +7175,9 @@ class Game(object):
 
 #==============================================================================
     
+profiler = Profiler()     # profiler object is global, for simple access
+
 if __name__ == "__main__":
-  profiler = Profiler()   # profiler object is global, for simple access
   game = Game()
 
   if len(sys.argv) > 1: 
