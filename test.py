@@ -961,6 +961,85 @@ assertion(
   conflict_key_maps.get_players_key_mapping(1)[bombman.PlayerKeyMaps.ACTION_BOMB] == pygame.K_x
 )
 
+#       ==================================================================
+#       test active power-ups HUD and detailed "How to play" tutorial menu
+#       ==================================================================
+
+print("testing active power-ups, temporary effects, HUD rendering and How to Play guide")
+
+hud_setup = bombman.PlaySetup()
+hud_setup.set_time_limit(90)
+hud_map = bombman.GameMap("env1;;;" + map_data.split(";")[3],hud_setup,bombman.RoundInfo(1,5))
+hud_map.update(3000)
+
+human_players = hud_map.get_human_players()
+assertion("1 human player detected by default",len(human_players) == 1 and human_players[0].get_number() == 0)
+
+p_hud = human_players[0]
+default_keys = bombman.PlayerKeyMaps()
+
+assertion("no active bonus effects on empty start",len(p_hud.get_active_effects(hud_map,default_keys)) == 0)
+
+p_hud.give_item(bombman.GameMap.ITEM_SHOE,hud_map)
+p_hud.give_item(bombman.GameMap.ITEM_BOXING_GLOVE,hud_map)
+p_hud.give_item(bombman.GameMap.ITEM_DETONATOR,hud_map)
+p_hud.set_disease(bombman.Player.DISEASE_REVERSE_CONTROLS,15000)
+hud_map.start_earthquake()
+
+active_effects = p_hud.get_active_effects(hud_map,default_keys)
+effect_names = [e["name"] for e in active_effects]
+
+assertion("Curse: Reverse listed first as negative timed effect",active_effects[0]["name"] == "Curse: Reverse" and active_effects[0]["is_negative"] and active_effects[0]["is_timed"])
+assertion("Curse: Earthquake listed while active","Curse: Earthquake" in effect_names)
+assertion("Detonator listed with 3 charges",any(e["name"] == "Detonator" and e["badge"] == "3 left" for e in active_effects))
+assertion("Boxing Glove description shows mapped special key [V]",any(e["name"] == "Boxing Glove" and "[V]" in e["description"] for e in active_effects))
+assertion("Kicking Shoe has non-empty description",any(e["name"] == "Kicking Shoe" and len(e["description"]) > 10 for e in active_effects))
+assertion("overhead curse status present while diseased",p_hud.get_overhead_status() != None and "REVERSE" in p_hud.get_overhead_status()[0])
+
+# render HUD in both compact top-bar (960x720) and widescreen sidebar (1280x720) modes
+game.settings.screen_resolution = (960,720)
+game.apply_screen_settings()
+rendered_960 = game.renderer.render_map(hud_map,default_keys)
+assertion("rendered 960x720 surface has right dimensions",rendered_960.get_size() == (960,720))
+
+game.settings.screen_resolution = (1280,720)
+game.apply_screen_settings()
+rendered_1280 = game.renderer.render_map(hud_map,default_keys)
+assertion("rendered 1280x720 surface has right dimensions",rendered_1280.get_size() == (1280,720))
+
+# expire disease and earthquake and check they are removed from active effects
+p_hud.react_to_inputs([],16000,hud_map)
+hud_map.update(11000)
+active_after_expiry = p_hud.get_active_effects(hud_map,default_keys)
+names_after_expiry = [e["name"] for e in active_after_expiry]
+assertion("expired curse and earthquake removed from active effects","Curse: Reverse" not in names_after_expiry and "Curse: Earthquake" not in names_after_expiry)
+assertion("permanent power-ups remain on screen after temporary curses expire","Kicking Shoe" in names_after_expiry and "Boxing Glove" in names_after_expiry)
+assertion("overhead status cleared after curse expires",p_hud.get_overhead_status() == None)
+
+# test How to Play (TutorialMenu) tabs, detailed descriptions and rendering
+tutorial = game.menu_tutorial
+tutorial.update_text()
+tutorial_text = tutorial.get_text()
+assertion("How to Play documents all 11 power-ups",all(entry[1] in tutorial_text for entry in bombman.TutorialMenu.POWERUP_GUIDE))
+assertion("How to Play documents all 8 skull curses",all(bombman.Player.DISEASE_INFO[d][0] in tutorial_text for d in bombman.TutorialMenu.CURSE_ORDER))
+assertion("How to Play starts on Controls tab",tutorial.get_current_page() == bombman.TutorialMenu.PAGE_CONTROLS)
+
+tutorial.action_pressed(bombman.PlayerKeyMaps.ACTION_RIGHT)
+assertion("pressing RIGHT switches How to Play to Power-Ups tab",tutorial.get_current_page() == bombman.TutorialMenu.PAGE_POWERUPS)
+tutorial.action_pressed(bombman.PlayerKeyMaps.ACTION_BOMB)
+assertion("confirming a guide tab keeps How to Play open",tutorial.get_state() == bombman.Menu.MENU_STATE_SELECTING)
+
+tutorial.action_pressed(bombman.PlayerKeyMaps.ACTION_RIGHT)
+assertion("pressing RIGHT switches How to Play to Skull Curses tab",tutorial.get_current_page() == bombman.TutorialMenu.PAGE_CURSES)
+
+for page_idx in (0,1,2):
+  tutorial.set_current_page(page_idx)
+  tut_surf = game.renderer.render_menu(tutorial,game)
+  assertion("rendered How to Play page " + str(page_idx) + " without error",tut_surf.get_size() == game.settings.screen_resolution)
+
+tutorial.action_pressed(bombman.PlayerKeyMaps.ACTION_RIGHT)
+tutorial.action_pressed(bombman.PlayerKeyMaps.ACTION_BOMB)
+assertion("confirming Back to Menu exits How to Play",tutorial.get_state() == bombman.Menu.MENU_STATE_CONFIRM)
 
 print("=====================")
 print("total errors: " + str(errors_total))
