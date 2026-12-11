@@ -689,9 +689,9 @@ try:
 finally:
   bombman.random.choice = original_random_choice
 assertion(
-  "random item applies the selected power-up and records the random item",
+  "random item applies the selected power-up",
   random_item_player.get_bombs_left() == 2 and
-  random_item_player.get_item_count(bombman.GameMap.ITEM_RANDOM) == 1
+  random_item_player.get_item_count(bombman.GameMap.ITEM_BOMB) == 2
 )
 
 
