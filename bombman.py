@@ -91,6 +91,20 @@ def debug_log(message):
 
 #------------------------------------------------------------------------------
 
+## Loads an image from the resources folder.
+
+def load_resource_image(filename):
+  return pygame.image.load(os.path.join(Game.RESOURCE_PATH,filename))
+
+#------------------------------------------------------------------------------
+
+## Loads a sound from the resources folder.
+
+def load_resource_sound(filename):
+  return pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,filename))
+
+#------------------------------------------------------------------------------
+
 MINIMUM_PYGAME_VERSION = (2,0,0)
 
 ## Exits with a readable message if the installed pygame is too old for the
@@ -112,6 +126,14 @@ def all_pygame_key_codes():
   return sorted(set(
     value for name, value in vars(pygame).items()
     if name.startswith("K_") and isinstance(value,int)))
+
+#------------------------------------------------------------------------------
+
+## The four directions, always in the order up, right, down, left. A direction
+#  number (0 - 3) used anywhere in the code is an index into these tuples.
+
+DIRECTION_VECTORS = ((0,-1),(1,0),(0,1),(-1,0))
+DIRECTION_NAMES = ("up","right","down","left")
 
 #==============================================================================
 
@@ -209,12 +231,7 @@ class Positionable(object):
 
   @staticmethod
   def get_neighbours_of(tile_coordinates):
-    top = (tile_coordinates[0],tile_coordinates[1] - 1)
-    right = (tile_coordinates[0] + 1,tile_coordinates[1])
-    down = (tile_coordinates[0],tile_coordinates[1] + 1)
-    left = (tile_coordinates[0] - 1,tile_coordinates[1])
-
-    return (top,right,down,left)
+    return tuple((tile_coordinates[0] + vector[0],tile_coordinates[1] + vector[1]) for vector in DIRECTION_VECTORS)
 
   #----------------------------------------------------------------------------
 
@@ -268,6 +285,9 @@ class Player(Positionable):
   STATE_IN_AIR = 8
   STATE_TELEPORTING = 9
   STATE_DEAD = 10
+
+  ## Idle state for each direction number (see DIRECTION_VECTORS).
+  IDLE_STATES = (STATE_IDLE_UP,STATE_IDLE_RIGHT,STATE_IDLE_DOWN,STATE_IDLE_LEFT)
 
   DISEASE_NONE = 0
   DISEASE_DIARRHEA = 1
@@ -873,6 +893,47 @@ class Player(Positionable):
 
   #----------------------------------------------------------------------------
 
+  ## Builds one entry of the list returned by get_active_effects().
+
+  def __make_effect(self, effect_key, icon_item, name, badge, description, is_negative=False, is_timed=False, progress=1.0):
+    return {
+      "key": effect_key,
+      "icon_item": icon_item,
+      "name": name,
+      "badge": badge,
+      "description": description,
+      "is_negative": is_negative,
+      "is_timed": is_timed,
+      "progress": progress,
+      "highlight": self.get_effect_highlight_ratio(effect_key)
+    }
+
+  #----------------------------------------------------------------------------
+
+  ## Builds the effect entry of a power-up the player is holding.
+
+  def __make_item_effect(self, item, name, badge, description):
+    return self.__make_effect(("item",item),item,name,badge,description)
+
+  #----------------------------------------------------------------------------
+
+  ## Builds the effect entry of a timed curse, using its texts from DISEASE_INFO.
+
+  def __make_curse_effect(self, effect_key, disease, time_left, total_time):
+    info = Player.DISEASE_INFO[disease]
+
+    return self.__make_effect(
+      effect_key,
+      GameMap.ITEM_DISEASE,
+      info[0],
+      "%.1fs" % (time_left / 1000.0),
+      info[2],
+      is_negative=True,
+      is_timed=True,
+      progress=max(0.0,min(1.0,time_left / float(total_time))))
+
+  #----------------------------------------------------------------------------
+
   ## Returns ordered list of dicts describing all currently active temporary effects and power-ups.
 
   def get_active_effects(self, game_map=None, key_maps=None):
@@ -883,55 +944,17 @@ class Player(Positionable):
 
     # 1. Active timed curses / temporary negative effects
     if self.disease != Player.DISEASE_NONE and self.disease in Player.DISEASE_INFO:
-      info = Player.DISEASE_INFO[self.disease]
-      effect_key = ("disease",self.disease)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_DISEASE,
-        "name": info[0],
-        "badge": "%.1fs" % (self.disease_time_left / 1000.0),
-        "description": info[2],
-        "is_negative": True,
-        "is_timed": True,
-        "progress": max(0.0,min(1.0,self.disease_time_left / float(Player.DISEASE_TIME))),
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_curse_effect(("disease",self.disease),self.disease,self.disease_time_left,Player.DISEASE_TIME))
 
     if game_map != None and game_map.earthquake_is_active():
-      eq_left = game_map.get_earthquake_time_left()
-      effect_key = ("earthquake",0)
-      info = Player.DISEASE_INFO[Player.DISEASE_EARTHQUAKE]
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_DISEASE,
-        "name": info[0],
-        "badge": "%.1fs" % (eq_left / 1000.0),
-        "description": info[2],
-        "is_negative": True,
-        "is_timed": True,
-        "progress": max(0.0,min(1.0,eq_left / float(GameMap.EARTHQUAKE_DURATION))),
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_curse_effect(("earthquake",0),Player.DISEASE_EARTHQUAKE,game_map.get_earthquake_time_left(),GameMap.EARTHQUAKE_DURATION))
 
     if self.swap_effect_time_left > 0:
-      effect_key = ("swap",0)
-      info = Player.DISEASE_INFO[Player.DISEASE_SWITCH_PLAYERS]
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_DISEASE,
-        "name": info[0],
-        "badge": "%.1fs" % (self.swap_effect_time_left / 1000.0),
-        "description": info[2],
-        "is_negative": True,
-        "is_timed": True,
-        "progress": max(0.0,min(1.0,self.swap_effect_time_left / float(Player.SWAP_EFFECT_DURATION))),
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_curse_effect(("swap",0),Player.DISEASE_SWITCH_PLAYERS,self.swap_effect_time_left,Player.SWAP_EFFECT_DURATION))
 
     # 2. Limited-use / timed equipment (Remote Detonator)
     if self.has_active_detonator():
       armed_bombs = self.get_active_detonator_bombs()
-      effect_key = ("item",GameMap.ITEM_DETONATOR)
       if len(armed_bombs) > 0:
         min_rem_ms = min([max(0,Bomb.DETONATOR_EXPIRATION_TIME - b.time_of_existence) for b in armed_bombs])
         progress = max(0.0,min(1.0,min_rem_ms / float(Bomb.DETONATOR_EXPIRATION_TIME)))
@@ -945,148 +968,40 @@ class Player(Positionable):
         badge = "%d left" % self.detonator_bombs_left
         desc = "Next %d bombs use [%s] remote" % (self.detonator_bombs_left,special_key)
 
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_DETONATOR,
-        "name": "Detonator",
-        "badge": badge,
-        "description": desc,
-        "is_negative": False,
-        "is_timed": True,
-        "progress": progress,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_effect(("item",GameMap.ITEM_DETONATOR),GameMap.ITEM_DETONATOR,"Detonator",badge,desc,is_timed=True,progress=progress))
 
     # 3. Special ability power-ups
     if self.has_shoe:
-      effect_key = ("item",GameMap.ITEM_SHOE)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_SHOE,
-        "name": "Kicking Shoe",
-        "badge": "ACTIVE",
-        "description": "Walk into bombs to kick them",
-        "is_negative": False,
-        "is_timed": False,
-        "progress": 1.0,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_item_effect(GameMap.ITEM_SHOE,"Kicking Shoe","ACTIVE","Walk into bombs to kick them"))
 
     if self.has_boxing_glove:
-      effect_key = ("item",GameMap.ITEM_BOXING_GLOVE)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_BOXING_GLOVE,
-        "name": "Boxing Glove",
-        "badge": "[%s]" % special_key,
-        "description": "Hold [%s] + walk to punch bombs" % special_key,
-        "is_negative": False,
-        "is_timed": False,
-        "progress": 1.0,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_item_effect(GameMap.ITEM_BOXING_GLOVE,"Boxing Glove","[%s]" % special_key,"Hold [%s] + walk to punch bombs" % special_key))
 
     if self.has_throwing_glove:
-      effect_key = ("item",GameMap.ITEM_THROWING_GLOVE)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_THROWING_GLOVE,
-        "name": "Throwing Glove",
-        "badge": "2x[%s]" % bomb_key,
-        "description": "2x [%s] on a bomb to throw it" % bomb_key,
-        "is_negative": False,
-        "is_timed": False,
-        "progress": 1.0,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_item_effect(GameMap.ITEM_THROWING_GLOVE,"Throwing Glove","2x[%s]" % bomb_key,"2x [%s] on a bomb to throw it" % bomb_key))
 
     if self.has_multibomb:
-      effect_key = ("item",GameMap.ITEM_MULTIBOMB)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_MULTIBOMB,
-        "name": "Multibomb",
-        "badge": "2x[%s]" % bomb_key,
-        "description": "2x [%s] lays a line of bombs" % bomb_key,
-        "is_negative": False,
-        "is_timed": False,
-        "progress": 1.0,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_item_effect(GameMap.ITEM_MULTIBOMB,"Multibomb","2x[%s]" % bomb_key,"2x [%s] lays a line of bombs" % bomb_key))
 
     if self.has_spring:
-      effect_key = ("item",GameMap.ITEM_SPRING)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_SPRING,
-        "name": "Bomb Spring",
-        "badge": "ACTIVE",
-        "description": "Kicked bombs bounce off walls",
-        "is_negative": False,
-        "is_timed": False,
-        "progress": 1.0,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_item_effect(GameMap.ITEM_SPRING,"Bomb Spring","ACTIVE","Kicked bombs bounce off walls"))
 
     # 4. Stat upgrade power-ups
     bomb_count = self.get_item_count(GameMap.ITEM_BOMB)
     if bomb_count > 1:
-      effect_key = ("item",GameMap.ITEM_BOMB)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_BOMB,
-        "name": "Extra Bomb",
-        "badge": "x%d" % bomb_count,
-        "description": "Place up to %d bombs at once" % bomb_count,
-        "is_negative": False,
-        "is_timed": False,
-        "progress": 1.0,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_item_effect(GameMap.ITEM_BOMB,"Extra Bomb","x%d" % bomb_count,"Place up to %d bombs at once" % bomb_count))
 
     superflame_count = self.get_item_count(GameMap.ITEM_SUPERFLAME)
     flame_count = self.get_item_count(GameMap.ITEM_FLAME)
     if superflame_count >= 1:
-      effect_key = ("item",GameMap.ITEM_SUPERFLAME)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_SUPERFLAME,
-        "name": "Super Flame",
-        "badge": "MAX",
-        "description": "Full-map explosion blast range",
-        "is_negative": False,
-        "is_timed": False,
-        "progress": 1.0,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_item_effect(GameMap.ITEM_SUPERFLAME,"Super Flame","MAX","Full-map explosion blast range"))
     elif flame_count > 1:
-      effect_key = ("item",GameMap.ITEM_FLAME)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_FLAME,
-        "name": "Flame Up",
-        "badge": "+%d" % (flame_count - 1),
-        "description": "Blast radius: %d tiles" % self.flame_length,
-        "is_negative": False,
-        "is_timed": False,
-        "progress": 1.0,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      effects.append(self.__make_item_effect(GameMap.ITEM_FLAME,"Flame Up","+%d" % (flame_count - 1),"Blast radius: %d tiles" % self.flame_length))
 
     speedup_count = self.get_item_count(GameMap.ITEM_SPEEDUP)
     if speedup_count >= 1:
-      effect_key = ("item",GameMap.ITEM_SPEEDUP)
-      effects.append({
-        "key": effect_key,
-        "icon_item": GameMap.ITEM_SPEEDUP,
-        "name": "Speed Up",
-        "badge": "MAX" if self.speed >= Player.MAX_SPEED else "+%d" % speedup_count,
-        "description": "Increases movement speed",
-        "is_negative": False,
-        "is_timed": False,
-        "progress": 1.0,
-        "highlight": self.get_effect_highlight_ratio(effect_key)
-      })
+      speed_badge = "MAX" if self.speed >= Player.MAX_SPEED else "+%d" % speedup_count
+      effects.append(self.__make_item_effect(GameMap.ITEM_SPEEDUP,"Speed Up",speed_badge,"Increases movement speed"))
 
     return effects
 
@@ -1181,14 +1096,7 @@ class Player(Positionable):
   ## Gets a direction vector (x and y: 0, 1 or -1) depending on where the player is facing.
 
   def get_direction_vector(self):
-    if self.state in [Player.STATE_WALKING_UP, Player.STATE_IDLE_UP]:
-      return (0,-1)
-    elif self.state in [Player.STATE_WALKING_RIGHT, Player.STATE_IDLE_RIGHT]:
-      return (1,0)
-    elif self.state in [Player.STATE_WALKING_DOWN, Player.STATE_IDLE_DOWN]:
-      return (0,1)
-    else:              # left
-      return (-1,0)
+    return DIRECTION_VECTORS[self.get_direction_number()]
 
   #----------------------------------------------------------------------------
 
@@ -1378,14 +1286,7 @@ class Player(Positionable):
 
     old_state = self.state
  
-    if self.state in (Player.STATE_WALKING_UP,Player.STATE_IDLE_UP):
-      self.state = Player.STATE_IDLE_UP
-    elif self.state in (Player.STATE_WALKING_RIGHT,Player.STATE_IDLE_RIGHT):
-      self.state = Player.STATE_IDLE_RIGHT
-    elif self.state in (Player.STATE_WALKING_DOWN,Player.STATE_IDLE_DOWN):
-      self.state = Player.STATE_IDLE_DOWN
-    else:
-      self.state = Player.STATE_IDLE_LEFT
+    self.state = Player.IDLE_STATES[self.get_direction_number()]   # stop walking, keep facing the same way
 
     previous_position = copy.copy(self.position)    # in case of collision we save the previous position
 
@@ -1439,14 +1340,7 @@ class Player(Positionable):
     elif self.putting_multibomb:                     # put multibomb
       current_tile = self.get_tile_position()
       
-      if self.state in (Player.STATE_WALKING_UP,Player.STATE_IDLE_UP):
-        tile_increment = (0,-1)
-      elif self.state in (Player.STATE_WALKING_RIGHT,Player.STATE_IDLE_RIGHT):
-        tile_increment = (1,0)
-      elif self.state in (Player.STATE_WALKING_DOWN,Player.STATE_IDLE_DOWN):
-        tile_increment = (0,1)
-      else:     # left
-        tile_increment = (-1,0)
+      tile_increment = self.get_direction_vector()
   
       i = 1
   
@@ -1600,6 +1494,11 @@ class MapTile(object):
 
   def shouldnt_walk(self):
     return self.kind in [MapTile.TILE_WALL,MapTile.TILE_BLOCK] or len(self.flames) >= 1 or self.special_object == MapTile.SPECIAL_OBJECT_LAVA
+
+  ## Says whether the tile holds a teleport (of either pair).
+
+  def has_teleport(self):
+    return self.special_object in (MapTile.SPECIAL_OBJECT_TELEPORT_A,MapTile.SPECIAL_OBJECT_TELEPORT_B)
 
 #==============================================================================
 
@@ -1900,10 +1799,8 @@ class GameMap(object):
   #----------------------------------------------------------------------------
   
   def tile_has_lava(self, tile_coordinates):
-    if not self.tile_is_withing_map(tile_coordinates):
-      return False
-    
-    return self.tiles[tile_coordinates[1]][tile_coordinates[0]].special_object == MapTile.SPECIAL_OBJECT_LAVA
+    tile = self.get_tile_at(tile_coordinates)
+    return tile != None and tile.special_object == MapTile.SPECIAL_OBJECT_LAVA
 
   #----------------------------------------------------------------------------
   
@@ -1929,10 +1826,9 @@ class GameMap(object):
       
       self.danger_map[bomb_tile[1]][bomb_tile[0]] = min(self.danger_map[bomb_tile[1]][bomb_tile[0]],time_until_explosion)
 
-                         # up                              right                            down                             left
-      position         = [[bomb_tile[0],bomb_tile[1] - 1], [bomb_tile[0] + 1,bomb_tile[1]], [bomb_tile[0],bomb_tile[1] + 1], [bomb_tile[0] - 1,bomb_tile[1]]]
-      flame_stop       = [False,                           False,                           False,                           False]
-      tile_increment   = [(0,-1),                          (1,0),                           (0,1),                           (-1,0)]
+      position         = [[bomb_tile[0] + vector[0],bomb_tile[1] + vector[1]] for vector in DIRECTION_VECTORS]   # first tile in each direction
+      flame_stop       = [False,False,False,False]
+      tile_increment   = DIRECTION_VECTORS
     
       for i in range(bomb.flame_length):
         for direction in (0,1,2,3):
@@ -2002,20 +1898,14 @@ class GameMap(object):
   #----------------------------------------------------------------------------
 
   def tile_has_flame(self, tile_coordinates):
-    if not self.tile_is_withing_map(tile_coordinates):
-      return False     # coordinates outside the map
-    
-    return len(self.tiles[tile_coordinates[1]][tile_coordinates[0]].flames) >= 1
+    tile = self.get_tile_at(tile_coordinates)
+    return tile != None and len(tile.flames) >= 1
 
   #----------------------------------------------------------------------------
 
   def tile_has_teleport(self, tile_coordinates):
-    tile_coordinates = Positionable.position_to_tile(tile_coordinates)
-    
-    if not self.tile_is_withing_map(tile_coordinates):
-      return False     # coordinates outside the map
-    
-    return self.tiles[tile_coordinates[1]][tile_coordinates[0]].special_object in (MapTile.SPECIAL_OBJECT_TELEPORT_A,MapTile.SPECIAL_OBJECT_TELEPORT_B)
+    tile = self.get_tile_at(Positionable.position_to_tile(tile_coordinates))
+    return tile != None and tile.has_teleport()
 
   #----------------------------------------------------------------------------
 
@@ -2062,11 +1952,8 @@ class GameMap(object):
   #----------------------------------------------------------------------------
 
   def tile_is_walkable(self, tile_coordinates):
-    if not self.tile_is_withing_map(tile_coordinates):
-      return False
-    
-    tile = self.tiles[tile_coordinates[1]][tile_coordinates[0]]
-    return self.tile_is_withing_map(tile_coordinates) and (self.tiles[tile_coordinates[1]][tile_coordinates[0]].kind == MapTile.TILE_FLOOR or tile.to_be_destroyed) and not self.tile_has_bomb(tile_coordinates)
+    tile = self.get_tile_at(tile_coordinates)
+    return tile != None and (tile.kind == MapTile.TILE_FLOOR or tile.to_be_destroyed) and not self.tile_has_bomb(tile_coordinates)
 
   #----------------------------------------------------------------------------
 
@@ -2163,7 +2050,7 @@ class GameMap(object):
       for direction in (0,1,2,3): # for each direction
         if flame_stop[direction]:  
           if previous_flame[direction] != None:   # flame stopped in previous iteration
-            previous_flame[direction].direction = {0: "up", 1: "right", 2: "down", 3: "left"}[direction]
+            previous_flame[direction].direction = DIRECTION_NAMES[direction]
             previous_flame[direction] = None
         else:
           if ((increment[direction] == -1 and axis_position[direction] >= map_limit[direction]) or
@@ -2393,7 +2280,7 @@ class GameMap(object):
           player.move_to_tile_center(player.get_teleport_destination())
       elif player_tile.special_object == MapTile.SPECIAL_OBJECT_TRAMPOLINE and player.is_near_tile_center():
         player.send_to_air(self)
-      elif (player_tile.special_object == MapTile.SPECIAL_OBJECT_TELEPORT_A or player_tile.special_object == MapTile.SPECIAL_OBJECT_TELEPORT_B) and player.is_near_tile_center():
+      elif player_tile.has_teleport() and player.is_near_tile_center():
         player.teleport(self)
       elif player.get_disease() != Player.DISEASE_NONE:
         players_at_tile = self.get_players_at_tile(player_tile_position)
@@ -2680,6 +2567,9 @@ class PlayerKeyMaps(StringSerializable):
   ACTION_SPECIAL = 5
   ACTION_MENU = 6                ##< brings up the main menu 
   ACTION_BOMB_DOUBLE = 7
+
+  ## Movement actions in direction number order (see DIRECTION_VECTORS).
+  MOVEMENT_ACTIONS = (ACTION_UP,ACTION_RIGHT,ACTION_DOWN,ACTION_LEFT)
   
   MOUSE_CONTROL_UP = -1
   MOUSE_CONTROL_RIGHT = -2
@@ -2854,30 +2744,19 @@ class PlayerKeyMaps(StringSerializable):
 
   @staticmethod
   def get_action_direction_number(action):
-    if action == PlayerKeyMaps.ACTION_UP:
-      return 0
-    elif action == PlayerKeyMaps.ACTION_RIGHT:
-      return 1
-    elif action == PlayerKeyMaps.ACTION_DOWN:
-      return 2
-    elif action == PlayerKeyMaps.ACTION_LEFT:
-      return 3
-    
+    if action in PlayerKeyMaps.MOVEMENT_ACTIONS:
+      return PlayerKeyMaps.MOVEMENT_ACTIONS.index(action)
+
     return 0
 
   #----------------------------------------------------------------------------
 
   @staticmethod
   def get_opposite_action(action):
-    if action == PlayerKeyMaps.ACTION_UP:
-      return PlayerKeyMaps.ACTION_DOWN
-    elif action == PlayerKeyMaps.ACTION_RIGHT:
-      return PlayerKeyMaps.ACTION_LEFT
-    elif action == PlayerKeyMaps.ACTION_DOWN:
-      return PlayerKeyMaps.ACTION_UP
-    elif action == PlayerKeyMaps.ACTION_LEFT:
-      return PlayerKeyMaps.ACTION_RIGHT
-    
+    if action in PlayerKeyMaps.MOVEMENT_ACTIONS:
+      direction = PlayerKeyMaps.MOVEMENT_ACTIONS.index(action)
+      return PlayerKeyMaps.MOVEMENT_ACTIONS[(direction + 2) % 4]   # the opposite direction is two steps away
+
     return action
 
   #----------------------------------------------------------------------------
@@ -3144,29 +3023,34 @@ class SoundPlayer(object):
   SOUND_EVENT_EARTHQUAKE = 25
   SOUND_EVENT_CONFIRM = 26
 
+  ## Sound file loaded for each sound event (the win sounds are loaded on demand).
+
+  SOUND_FILES = {
+    SOUND_EVENT_EXPLOSION: "explosion.wav",
+    SOUND_EVENT_BOMB_PUT: "bomb.wav",
+    SOUND_EVENT_WALK: "footsteps.wav",
+    SOUND_EVENT_KICK: "kick.wav",
+    SOUND_EVENT_SPRING: "spring.wav",
+    SOUND_EVENT_DIARRHEA: "fart.wav",
+    SOUND_EVENT_SLOW: "slow.wav",
+    SOUND_EVENT_DISEASE: "disease.wav",
+    SOUND_EVENT_CLICK: "click.wav",
+    SOUND_EVENT_THROW: "throw.wav",
+    SOUND_EVENT_TRAMPOLINE: "trampoline.wav",
+    SOUND_EVENT_TELEPORT: "teleport.wav",
+    SOUND_EVENT_DEATH: "death.wav",
+    SOUND_EVENT_GO: "go.wav",
+    SOUND_EVENT_EARTHQUAKE: "earthquake.wav",
+    SOUND_EVENT_CONFIRM: "confirm.wav"
+    }
+
   #----------------------------------------------------------------------------
   
   def __init__(self):
     self.sound_volume = 0.5
     self.music_volume = 0.5
    
-    self.sounds = {}
-    self.sounds[SoundPlayer.SOUND_EVENT_EXPLOSION] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"explosion.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_BOMB_PUT] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"bomb.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_WALK] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"footsteps.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_KICK] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"kick.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_SPRING] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"spring.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_DIARRHEA] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"fart.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_SLOW] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"slow.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_DISEASE] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"disease.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_CLICK] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"click.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_THROW] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"throw.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_TRAMPOLINE] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"trampoline.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_TELEPORT] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"teleport.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_DEATH] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"death.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_GO] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"go.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_EARTHQUAKE] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"earthquake.wav"))
-    self.sounds[SoundPlayer.SOUND_EVENT_CONFIRM] = pygame.mixer.Sound(os.path.join(Game.RESOURCE_PATH,"confirm.wav"))
+    self.sounds = {sound_event: load_resource_sound(filename) for sound_event, filename in SoundPlayer.SOUND_FILES.items()}
 
     self.music_filenames = [
       "music_loyalty_freak_slow_pogo.wav",
@@ -4375,12 +4259,9 @@ class Renderer(object):
 
     environment_names = ["env1","env2","env3","env4","env5","env6","env7"]
 
-    for environment_name in environment_names:
-      filename_floor = os.path.join(Game.RESOURCE_PATH,"tile_" + environment_name + "_floor.png")
-      filename_block = os.path.join(Game.RESOURCE_PATH,"tile_" + environment_name + "_block.png")
-      filename_wall = os.path.join(Game.RESOURCE_PATH,"tile_" + environment_name + "_wall.png")
-
-      self.environment_images[environment_name] = (pygame.image.load(filename_floor),pygame.image.load(filename_block),pygame.image.load(filename_wall))
+    for environment_name in environment_names:    # (floor, block, wall) images of each environment
+      self.environment_images[environment_name] = tuple(
+        load_resource_image("tile_" + environment_name + "_" + tile_kind + ".png") for tile_kind in ("floor","block","wall"))
 
     self.prerendered_map = None     # keeps a reference to a map for which some parts have been prerendered
     self.prerendered_map_background = pygame.Surface((GameMap.MAP_WIDTH * Renderer.MAP_TILE_WIDTH + 2 * Renderer.MAP_BORDER_WIDTH,GameMap.MAP_HEIGHT * Renderer.MAP_TILE_HEIGHT + 2 * Renderer.MAP_BORDER_WIDTH))
@@ -4390,29 +4271,26 @@ class Renderer(object):
     for i in range(10):
       self.player_images.append({})
       
-      for helper_string in ["up","right","down","left"]:
-        self.player_images[-1][helper_string] =  self.color_surface(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"player_" + helper_string + ".png")),i)
+      for helper_string in DIRECTION_NAMES:
+        self.player_images[-1][helper_string] =  self.color_surface(load_resource_image("player_" + helper_string + ".png"),i)
         
         string_index = "walk " + helper_string
       
         self.player_images[-1][string_index] = []
-        self.player_images[-1][string_index].append(self.color_surface(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"player_" + helper_string + "_walk1.png")),i))
+        self.player_images[-1][string_index].append(self.color_surface(load_resource_image("player_" + helper_string + "_walk1.png"),i))
         
         if helper_string == "up" or helper_string == "down":
-          self.player_images[-1][string_index].append(self.color_surface(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"player_" + helper_string + "_walk2.png")),i))
+          self.player_images[-1][string_index].append(self.color_surface(load_resource_image("player_" + helper_string + "_walk2.png"),i))
         else:
           self.player_images[-1][string_index].append(self.player_images[-1][helper_string])
         
-        self.player_images[-1][string_index].append(self.color_surface(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"player_" + helper_string + "_walk3.png")),i))
+        self.player_images[-1][string_index].append(self.color_surface(load_resource_image("player_" + helper_string + "_walk3.png"),i))
         self.player_images[-1][string_index].append(self.player_images[-1][string_index][0])
         
         string_index = "box " + helper_string
-        self.player_images[-1][string_index] = self.color_surface(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"player_" + helper_string + "_box.png")),i)
+        self.player_images[-1][string_index] = self.color_surface(load_resource_image("player_" + helper_string + "_box.png"),i)
      
-    self.bomb_images = []
-    self.bomb_images.append(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"bomb1.png")))
-    self.bomb_images.append(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"bomb2.png")))
-    self.bomb_images.append(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"bomb3.png")))
+    self.bomb_images = [load_resource_image("bomb" + str(i) + ".png") for i in (1,2,3)]
     self.bomb_images.append(self.bomb_images[0])
      
     # load flame images
@@ -4422,32 +4300,29 @@ class Renderer(object):
     for i in [1,2]:
       helper_string = "flame" + str(i)
       
-      self.flame_images.append({})
-      self.flame_images[-1]["all"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,helper_string + ".png"))
-      self.flame_images[-1]["horizontal"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,helper_string + "_horizontal.png"))
-      self.flame_images[-1]["vertical"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,helper_string + "_vertical.png"))
-      self.flame_images[-1]["left"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,helper_string + "_left.png"))
-      self.flame_images[-1]["right"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,helper_string + "_right.png"))
-      self.flame_images[-1]["up"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,helper_string + "_up.png"))
-      self.flame_images[-1]["down"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,helper_string + "_down.png"))
+      self.flame_images.append({"all": load_resource_image(helper_string + ".png")})
+
+      for flame_direction in ("horizontal","vertical","left","right","up","down"):
+        self.flame_images[-1][flame_direction] = load_resource_image(helper_string + "_" + flame_direction + ".png")
       
     # load item images
     
-    self.item_images = {}
-    
-    self.item_images[GameMap.ITEM_BOMB] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_bomb.png"))
-    self.item_images[GameMap.ITEM_FLAME] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_flame.png"))
-    self.item_images[GameMap.ITEM_SUPERFLAME] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_superflame.png"))
-    self.item_images[GameMap.ITEM_SPEEDUP] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_speedup.png"))
-    self.item_images[GameMap.ITEM_DISEASE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_disease.png"))
-    self.item_images[GameMap.ITEM_RANDOM] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_random.png"))
-    self.item_images[GameMap.ITEM_SPRING] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_spring.png"))
-    self.item_images[GameMap.ITEM_SHOE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_shoe.png"))
-    self.item_images[GameMap.ITEM_MULTIBOMB] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_multibomb.png"))
-    self.item_images[GameMap.ITEM_RANDOM] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_random.png"))
-    self.item_images[GameMap.ITEM_BOXING_GLOVE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_boxing_glove.png"))
-    self.item_images[GameMap.ITEM_DETONATOR] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_detonator.png"))
-    self.item_images[GameMap.ITEM_THROWING_GLOVE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"item_throwing_glove.png"))
+    item_image_files = {
+      GameMap.ITEM_BOMB: "item_bomb.png",
+      GameMap.ITEM_FLAME: "item_flame.png",
+      GameMap.ITEM_SUPERFLAME: "item_superflame.png",
+      GameMap.ITEM_SPEEDUP: "item_speedup.png",
+      GameMap.ITEM_DISEASE: "item_disease.png",
+      GameMap.ITEM_RANDOM: "item_random.png",
+      GameMap.ITEM_SPRING: "item_spring.png",
+      GameMap.ITEM_SHOE: "item_shoe.png",
+      GameMap.ITEM_MULTIBOMB: "item_multibomb.png",
+      GameMap.ITEM_BOXING_GLOVE: "item_boxing_glove.png",
+      GameMap.ITEM_DETONATOR: "item_detonator.png",
+      GameMap.ITEM_THROWING_GLOVE: "item_throwing_glove.png"
+      }
+
+    self.item_images = {item: load_resource_image(filename) for item, filename in item_image_files.items()}
 
     self.hud_item_icons_large = {}
     self.hud_item_icons_compact = {}
@@ -4461,23 +4336,19 @@ class Renderer(object):
     # load/make gui images
     
     self.gui_images = {}
-    self.gui_images["info board"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_info_board.png"))   
-    self.gui_images["arrow up"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_arrow_up.png"))   
-    self.gui_images["arrow down"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_arrow_down.png"))   
-    self.gui_images["seeker"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_seeker.png"))
-    self.gui_images["cursor"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_cursor.png"))   
+    self.gui_images["info board"] = load_resource_image("gui_info_board.png")   
+    self.gui_images["arrow up"] = load_resource_image("gui_arrow_up.png")   
+    self.gui_images["arrow down"] = load_resource_image("gui_arrow_down.png")   
+    self.gui_images["seeker"] = load_resource_image("gui_seeker.png")
+    self.gui_images["cursor"] = load_resource_image("gui_cursor.png")   
     self.gui_images["prompt"] = self.render_text(self.font_normal,"You sure?",(255,255,255))
     self.gui_images["version"] = self.render_text(self.font_small,"v " + Game.VERSION_STR,(0,100,0))
     
     self.player_info_board_images = [None for i in range(10)]  # up to date infoboard image for each player
 
-    self.gui_images["out"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_out.png"))   
+    self.gui_images["out"] = load_resource_image("gui_out.png")   
      
-    self.gui_images["countdown"] = {}
-    
-    self.gui_images["countdown"][1] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_countdown_1.png"))
-    self.gui_images["countdown"][2] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_countdown_2.png"))
-    self.gui_images["countdown"][3] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_countdown_3.png"))
+    self.gui_images["countdown"] = {i: load_resource_image("gui_countdown_" + str(i) + ".png") for i in (1,2,3)}
     
     self.menu_background_image = None  ##< only loaded when in menu
     self.menu_item_images = None       ##< images of menu items, only loaded when in menu
@@ -4486,28 +4357,29 @@ class Renderer(object):
     
     self.other_images = {}
     
-    self.other_images["shadow"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_shadow.png"))
-    self.other_images["spring"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_spring.png"))
-    self.other_images["antena"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_antena.png"))
+    self.other_images["shadow"] = load_resource_image("other_shadow.png")
+    self.other_images["spring"] = load_resource_image("other_spring.png")
+    self.other_images["antena"] = load_resource_image("other_antena.png")
      
-    self.other_images["disease"] = []
-    self.other_images["disease"].append(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_disease1.png")))
-    self.other_images["disease"].append(pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_disease2.png")))    
+    self.other_images["disease"] = [load_resource_image("other_disease" + str(i) + ".png") for i in (1,2)]
           
     # load icon images
     
-    self.icon_images = {}
-    self.icon_images[GameMap.ITEM_BOMB] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_bomb.png"))
-    self.icon_images[GameMap.ITEM_FLAME] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_flame.png"))
-    self.icon_images[GameMap.ITEM_SPEEDUP] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_speedup.png"))
-    self.icon_images[GameMap.ITEM_SHOE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_kicking_shoe.png"))
-    self.icon_images[GameMap.ITEM_BOXING_GLOVE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_boxing_glove.png"))
-    self.icon_images[GameMap.ITEM_THROWING_GLOVE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_throwing_glove.png"))
-    self.icon_images[GameMap.ITEM_SPRING] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_spring.png"))
-    self.icon_images[GameMap.ITEM_MULTIBOMB] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_multibomb.png"))
-    self.icon_images[GameMap.ITEM_DISEASE] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_disease.png"))
-    self.icon_images[GameMap.ITEM_DETONATOR] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_detonator.png"))
-    self.icon_images["etc"] = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"icon_etc.png"))
+    icon_image_files = {
+      GameMap.ITEM_BOMB: "icon_bomb.png",
+      GameMap.ITEM_FLAME: "icon_flame.png",
+      GameMap.ITEM_SPEEDUP: "icon_speedup.png",
+      GameMap.ITEM_SHOE: "icon_kicking_shoe.png",
+      GameMap.ITEM_BOXING_GLOVE: "icon_boxing_glove.png",
+      GameMap.ITEM_THROWING_GLOVE: "icon_throwing_glove.png",
+      GameMap.ITEM_SPRING: "icon_spring.png",
+      GameMap.ITEM_MULTIBOMB: "icon_multibomb.png",
+      GameMap.ITEM_DISEASE: "icon_disease.png",
+      GameMap.ITEM_DETONATOR: "icon_detonator.png",
+      "etc": "icon_etc.png"
+      }
+
+    self.icon_images = {icon: load_resource_image(filename) for icon, filename in icon_image_files.items()}
     
     # load animations
     
@@ -5173,7 +5045,7 @@ class Renderer(object):
     result = pygame.Surface(self.screen_resolution)
     
     if self.menu_background_image == None:
-      self.menu_background_image = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"gui_menu_background.png"))
+      self.menu_background_image = load_resource_image("gui_menu_background.png")
 
     background_position = (self.screen_center[0] - self.menu_background_image.get_size()[0] // 2,self.screen_center[1] - self.menu_background_image.get_size()[1] // 2)
       
@@ -5197,7 +5069,7 @@ class Renderer(object):
         if not player_info[3]:
           player_direction = 3 - player_direction
         
-        direction_string = ("up","right","down","left")[player_direction]
+        direction_string = DIRECTION_NAMES[player_direction]
         
         if (pygame.time.get_ticks() // 500) % 2 == 0:
           direction_string = "box " + direction_string
@@ -5398,7 +5270,7 @@ class Renderer(object):
             else:
               if tile_special_object == MapTile.SPECIAL_OBJECT_LAVA:
                 tile_color = (200,0,0)
-              elif tile_special_object == MapTile.SPECIAL_OBJECT_TELEPORT_A or tile_special_object == MapTile.SPECIAL_OBJECT_TELEPORT_B:
+              elif tile.has_teleport():
                 tile_color = (0,0,200)
               elif tile_special_object == MapTile.SPECIAL_OBJECT_TRAMPOLINE:
                 tile_color = (0,200,0)
@@ -5456,14 +5328,14 @@ class Renderer(object):
     debug_log("prerendering map...")
 
     # following images are only needed here, so we dont store them to self
-    image_trampoline = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_trampoline.png"))
-    image_teleport = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_teleport.png"))
-    image_arrow_up = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_arrow_up.png"))
-    image_arrow_right = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_arrow_right.png"))
-    image_arrow_down = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_arrow_down.png"))
-    image_arrow_left = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_arrow_left.png"))
-    image_lava = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_lava.png"))
-    image_background = pygame.image.load(os.path.join(Game.RESOURCE_PATH,"other_map_background.png"))
+    image_trampoline = load_resource_image("other_trampoline.png")
+    image_teleport = load_resource_image("other_teleport.png")
+    image_arrow_up = load_resource_image("other_arrow_up.png")
+    image_arrow_right = load_resource_image("other_arrow_right.png")
+    image_arrow_down = load_resource_image("other_arrow_down.png")
+    image_arrow_left = load_resource_image("other_arrow_left.png")
+    image_lava = load_resource_image("other_lava.png")
+    image_background = load_resource_image("other_map_background.png")
 
     self.prerendered_map_background.blit(image_background,(0,0))
 
@@ -5531,7 +5403,7 @@ class Renderer(object):
       relative_offset[1] = -1 * int(math.sin(quotient * math.pi / 2.0) * Renderer.MAP_TILE_HEIGHT * GameMap.MAP_HEIGHT)  # height offset
 
     elif player.is_teleporting():
-      image_to_render = self.player_images[color_index][("up","right","down","left")[animation_frame]]
+      image_to_render = self.player_images[color_index][DIRECTION_NAMES[animation_frame]]
 
     elif player.is_boxing() or player.is_throwing():
       if not player.is_throwing() and animation_frame == 0:
@@ -5539,11 +5411,11 @@ class Renderer(object):
       else:
         helper_string = "box "
 
-      helper_string += ("up","right","down","left")[player.get_direction_number()]
+      helper_string += DIRECTION_NAMES[player.get_direction_number()]
 
       image_to_render = self.player_images[color_index][helper_string]
     else:
-      helper_string = ("up","right","down","left")[player.get_direction_number()]
+      helper_string = DIRECTION_NAMES[player.get_direction_number()]
 
       if player.is_walking():
         image_to_render = self.player_images[color_index]["walk " + helper_string][animation_frame]
@@ -6150,7 +6022,7 @@ class AI(object):
 
   ## Movement action for each of the four directions, in the same order as the
   #  direction ratings (up, right, down, left).
-  DIRECTION_ACTIONS = (PlayerKeyMaps.ACTION_UP,PlayerKeyMaps.ACTION_RIGHT,PlayerKeyMaps.ACTION_DOWN,PlayerKeyMaps.ACTION_LEFT)
+  DIRECTION_ACTIONS = PlayerKeyMaps.MOVEMENT_ACTIONS
 
   #----------------------------------------------------------------------------
   
@@ -6169,13 +6041,8 @@ class AI(object):
   def tile_is_escapable(self, tile_coordinates):
     if not self.game_map.tile_is_walkable(tile_coordinates) or self.game_map.tile_has_flame(tile_coordinates):
       return False
-    
-    tile = self.game_map.get_tile_at(tile_coordinates)
-    
-    if tile.special_object == MapTile.SPECIAL_OBJECT_LAVA:
-      return False
-    
-    return True
+
+    return not self.game_map.tile_has_lava(tile_coordinates)
 
   #----------------------------------------------------------------------------
    
@@ -6211,9 +6078,8 @@ class AI(object):
   #  means death.
     
   def rate_bomb_escape_directions(self, tile_coordinates):
-                    #          up       right   down   left 
-    axis_directions =          ((0,-1), (1,0),  (0,1), (-1,0))
-    perpendicular_directions = ((1,0),  (0,1),  (1,0), (0,1))
+    axis_directions = DIRECTION_VECTORS
+    perpendicular_directions = ((1,0),(0,1),(1,0),(0,1))     # for up, right, down, left
 
     result = [0,0,0,0]
     
@@ -6293,8 +6159,8 @@ class AI(object):
   def number_of_blocks_next_to_tile(self, tile_coordinates):
     count = 0
     
-    for tile_offset in ((0,-1),(1,0),(0,1),(-1,0)):  # for each neigbour file
-      helper_tile = self.game_map.get_tile_at((tile_coordinates[0] + tile_offset[0],tile_coordinates[1] + tile_offset[1]))
+    for neighbour in Positionable.get_neighbours_of(tile_coordinates):
+      helper_tile = self.game_map.get_tile_at(neighbour)
       
       if helper_tile != None and helper_tile.kind == MapTile.TILE_BLOCK:
         count += 1
@@ -6356,7 +6222,7 @@ class AI(object):
     
     if trapped:
       # in case the player is trapped spin randomly and press box in hope to free itself
-      chosen_movement_action = random.choice((PlayerKeyMaps.ACTION_UP,PlayerKeyMaps.ACTION_RIGHT,PlayerKeyMaps.ACTION_DOWN,PlayerKeyMaps.ACTION_LEFT))
+      chosen_movement_action = random.choice(AI.DIRECTION_ACTIONS)
     elif self.game_map.tile_has_bomb(current_tile):
       # standing on a bomb, find a way to escape
       
@@ -6372,9 +6238,8 @@ class AI(object):
     
       general_direction = self.decide_general_direction()
 
-                       # up                     # right                     # down                     # left
-      tile_increment  = ((0,-1),                  (1,0),                      (0,1),                     (-1,0))
-      action =          (PlayerKeyMaps.ACTION_UP, PlayerKeyMaps.ACTION_RIGHT, PlayerKeyMaps.ACTION_DOWN, PlayerKeyMaps.ACTION_LEFT)
+      tile_increment = DIRECTION_VECTORS
+      action = AI.DIRECTION_ACTIONS
     
       # should I move up, right, down or left?
     
@@ -6409,7 +6274,7 @@ class AI(object):
       self.didnt_move_since = self.game_map.get_map_time()
 
     if self.game_map.get_map_time() - self.didnt_move_since > 10000:   # didn't move for 10 seconds or more => force move
-      chosen_movement_action = random.choice((PlayerKeyMaps.ACTION_UP,PlayerKeyMaps.ACTION_RIGHT,PlayerKeyMaps.ACTION_DOWN,PlayerKeyMaps.ACTION_LEFT))
+      chosen_movement_action = random.choice(AI.DIRECTION_ACTIONS)
       self.outputs.append((self.player.get_number(),chosen_movement_action))
       
     # bomb decisions
@@ -6956,7 +6821,22 @@ class Game(object):
   def acknowledge_wins(self, winner_team_number, players):
     for player in players:
       if player.get_team_number() == winner_team_number:
-        player.set_wins(player.get_wins() + 1)    
+        player.set_wins(player.get_wins() + 1)
+
+  #----------------------------------------------------------------------------
+
+  ## Returns the (kill counts, win counts) of given players, as lists indexed
+  #  by player number (players that are not given get 0).
+
+  def __collect_scores(self, players):
+    kill_counts = [0 for i in range(10)]
+    win_counts = [0 for i in range(10)]
+
+    for player in players:
+      kill_counts[player.get_number()] = player.get_kills()
+      win_counts[player.get_number()] = player.get_wins()
+
+    return (kill_counts,win_counts)
 
   #----------------------------------------------------------------------------
 
@@ -7012,25 +6892,18 @@ class Game(object):
 
         restart_current_game = self.restart_current_game
 
+        previous_winner = -1
+
         if restart_current_game:
           # Restore the statistics saved at the beginning of this round.
-          previous_winner = -1
           kill_counts = self.round_start_kill_counts[:]
           win_counts = self.round_start_win_counts[:]
           self.restart_current_game = False
         else:
-          previous_winner = -1
-
           if self.game_number != 1 and self.game_map is not None:
             previous_winner = self.game_map.get_winner_team()
 
-          kill_counts = [0 for i in range(10)]
-          win_counts = [0 for i in range(10)]
-
-          if self.game_map is not None:
-            for player in self.game_map.get_players():
-              kill_counts[player.get_number()] = player.get_kills()
-              win_counts[player.get_number()] = player.get_wins()
+          kill_counts, win_counts = self.__collect_scores(self.game_map.get_players() if self.game_map is not None else ())
 
         if restart_current_game:
           map_name_to_load = self.current_map_name
@@ -7072,13 +6945,7 @@ class Game(object):
         self.acknowledge_wins(previous_winner, self.game_map.get_players())
 
         # Save the scores at the beginning of this round.
-        self.round_start_kill_counts = [0 for i in range(10)]
-        self.round_start_win_counts = [0 for i in range(10)]
-
-        for player in self.game_map.get_players():
-          player_number = player.get_number()
-          self.round_start_kill_counts[player_number] = player.get_kills()
-          self.round_start_win_counts[player_number] = player.get_wins()
+        self.round_start_kill_counts, self.round_start_win_counts = self.__collect_scores(self.game_map.get_players())
 
         self.sound_player.change_music()
         self.state = Game.STATE_PLAYING
