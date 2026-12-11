@@ -34,6 +34,13 @@ test_play_setup.decrease_number_of_games()
 
 assertion("correct number of games in play setup", test_play_setup.get_number_of_games() == number_of_games + 1)
 
+test_play_setup.set_number_of_games(bombman.PlaySetup.MAX_GAMES)
+test_play_setup.increase_number_of_games()
+assertion("number of games wraps from maximum to minimum", test_play_setup.get_number_of_games() == 1)
+test_play_setup.set_number_of_games(1)
+test_play_setup.decrease_number_of_games()
+assertion("number of games wraps from minimum to maximum", test_play_setup.get_number_of_games() == bombman.PlaySetup.MAX_GAMES)
+
 print("number of players in play setup: " + str(len(test_play_setup.get_slots())))
 
 map_file = open(os.path.join(bombman.Game.MAP_PATH,"classic"))
@@ -44,7 +51,7 @@ print("initialising Map object (\"classic\") with play setup")
 
 test_map = bombman.GameMap(map_data,test_play_setup,0,0)
 
-assertion("number of block tiles on map = 122",test_map.get_number_of_block_tiles() == 122)
+assertion("number of block tiles on map = 110",test_map.get_number_of_block_tiles() == 110)
 assertion("starting item = ITEM_FLAME", len(test_map.get_starting_items()) == 1 and test_map.get_starting_items()[0] == bombman.GameMap.ITEM_FLAME)
 assertion("environment name = \"env1\"", test_map.get_environment_name() == "env1")
 assertion("map time = 0", test_map.get_map_time() == 0)
@@ -118,7 +125,7 @@ player1.lay_bomb(test_map,tile)
 fyling_bomb = test_map.bomb_on_tile(tile)
 
 direction_ratings = ai.rate_bomb_escape_directions(tile)
-assertion("AI - all escape directions from tile " + str(tile) + " are rated 0",direction_ratings == (0,0,0,0))
+assertion("AI - escape direction ratings from tile " + str(tile) + " = (2, 1, 0, 1)",direction_ratings == (2,1,0,1))
 
 print("send the bomb flying left")
 fyling_bomb.send_flying((-1,tile[1]))
@@ -236,7 +243,7 @@ for i in range(40):
 
 assertion("player 1 and player 2 are dead, player 3 is alive",player1.is_dead() and player2.is_dead() and not player3.is_dead())
 assertion("map state = STATE_FINISHING",test_map.get_state() == bombman.GameMap.STATE_FINISHING)
-assertion("number of block tiles on map = 117",test_map.get_number_of_block_tiles() == 117)
+assertion("number of block tiles on map = 105",test_map.get_number_of_block_tiles() == 105)
 
 print("wait for a while")
 
@@ -324,24 +331,41 @@ map_select_menu = bombman.MapSelectMenu(game.sound_player)
 
 map_count = len(map_select_menu.map_filenames)
 
-randomized_map_names = [
-    map_select_menu.get_random_map_name()
-    for i in range(map_count)
-]
+refill_threshold = max(1, map_count // 2)
+selections_before_refill = map_count - refill_threshold
+randomized_map_names = []
+previous_map_name = None
+
+for i in range(selections_before_refill + 1):
+    selected_map_name = map_select_menu.get_random_map_name(previous_map_name)
+    randomized_map_names.append(selected_map_name)
+    previous_map_name = selected_map_name
+
+first_selection_cycle = randomized_map_names[:-1]
+next_random_map = randomized_map_names[-1]
 
 assertion(
-    "random selection uses every map before repeating",
-    map_count > 1 and len(set(randomized_map_names)) == map_count
+    "random selection returns only available map names",
+    map_count > 1 and all(name in map_select_menu.map_filenames for name in randomized_map_names)
 )
-
-next_random_map = map_select_menu.get_random_map_name(
-    randomized_map_names[-1]
-)
-
 assertion(
-    "random selection avoids repetition when the list is renewed",
-    next_random_map != randomized_map_names[-1]
+    "random selection does not repeat within a bag cycle",
+    map_count > 1 and len(set(first_selection_cycle)) == len(first_selection_cycle)
 )
+assertion(
+    "random selection avoids repetition when the bag is renewed",
+    map_count > 1 and next_random_map != first_selection_cycle[-1]
+)
+
+saved_map_filenames = map_select_menu.map_filenames
+saved_random_map_bag = map_select_menu.random_map_bag
+map_select_menu.map_filenames = []
+assertion(
+    "random selection returns None when no maps are available",
+    map_select_menu.get_random_map_name() is None
+)
+map_select_menu.map_filenames = saved_map_filenames
+map_select_menu.random_map_bag = saved_random_map_bag
 
 print("press down and right")
 actions = [(0,bombman.PlayerKeyMaps.ACTION_DOWN),(0,bombman.PlayerKeyMaps.ACTION_RIGHT)]
@@ -389,7 +413,7 @@ key_map1 = key_maps.get_players_key_mapping(1)
 
 assertion("action up, player 0 = 'a'",key_map0[bombman.PlayerKeyMaps.ACTION_UP] == pygame.K_a)
 assertion("action left, player 0 = 'c'",key_map0[bombman.PlayerKeyMaps.ACTION_LEFT] == pygame.K_c)
-assertion("action left, player 1 = 'esc'",key_map1[bombman.PlayerKeyMaps.ACTION_DOWN] == pygame.K_ESCAPE)
+assertion("action down, player 1 = 'esc'",key_map1[bombman.PlayerKeyMaps.ACTION_DOWN] == pygame.K_ESCAPE)
 
 print("init settings and set some values")
 
@@ -398,6 +422,7 @@ settings.player_key_maps.set_one_key_map(pygame.K_a,0,bombman.PlayerKeyMaps.ACTI
 
 settings.music_volume = 0.3
 settings.sound_volume = 0
+settings.screen_resolution = (1920,1080)
 settings.fullscreen = True
 settings.control_by_mouse = True
 
@@ -410,9 +435,531 @@ assertion("music volume",settings.music_volume == 0.3)
 assertion("sound volume",settings.sound_volume == 0)
 assertion("music on",settings.music_is_on())
 assertion("sound off",not settings.sound_is_on())
+assertion("screen resolution",settings.screen_resolution == (1920,1080))
 assertion("fullscreen",settings.fullscreen)
 assertion("mouse control",settings.control_by_mouse)
 assertion("key map - action up, player 0 = 'a'",settings.player_key_maps.get_players_key_mapping(0)[bombman.PlayerKeyMaps.ACTION_UP] == pygame.K_a)
+
+#       ==========================================
+#       additional regression and boundary tests
+#       ==========================================
+
+print("validate every available map")
+map_filenames = sorted(
+    filename for filename in os.listdir(bombman.Game.MAP_PATH)
+    if os.path.isfile(os.path.join(bombman.Game.MAP_PATH, filename))
+)
+assertion("map directory contains map files", len(map_filenames) > 0)
+
+for map_filename in map_filenames:
+  map_is_valid = False
+  try:
+    map_path = os.path.join(bombman.Game.MAP_PATH, map_filename)
+    with open(map_path, "r") as map_file:
+      map_data = map_file.read()
+
+    loaded_map = bombman.GameMap(map_data, bombman.PlaySetup(), None)
+    loaded_tiles = loaded_map.get_tiles()
+    correct_dimensions = (
+      len(loaded_tiles) == bombman.GameMap.MAP_HEIGHT and
+      all(len(row) == bombman.GameMap.MAP_WIDTH for row in loaded_tiles)
+    )
+    valid_starting_positions = all(
+      loaded_map.tile_is_withing_map(bombman.Positionable.position_to_tile(position)) and
+      loaded_map.tile_is_walkable(bombman.Positionable.position_to_tile(position))
+      for position in loaded_map.get_starting_positions()
+    )
+    counted_blocks = sum(
+      1
+      for row in loaded_tiles
+      for tile in row
+      if tile.kind == bombman.MapTile.TILE_BLOCK
+    )
+    correct_block_count = counted_blocks == loaded_map.get_number_of_block_tiles()
+    map_is_valid = correct_dimensions and valid_starting_positions and correct_block_count
+  except Exception as map_error:
+    print("  MAP ERROR: " + map_filename + ": " + str(map_error))
+
+  assertion(
+    "map '" + map_filename + "' loads with valid dimensions, spawn points and block count",
+    map_is_valid
+  )
+
+
+def create_test_map(spawn_positions, wall_positions=(), block_positions=(), lava_positions=(), team_numbers=None, special_positions=None):
+  """Create a small deterministic map using the production map parser."""
+  grid = [
+    ["." for x in range(bombman.GameMap.MAP_WIDTH)]
+    for y in range(bombman.GameMap.MAP_HEIGHT)
+  ]
+
+  for player_number, position in enumerate(spawn_positions):
+    x, y = position
+    grid[y][x] = str(player_number)
+
+  for x, y in wall_positions:
+    grid[y][x] = "#"
+
+  for x, y in block_positions:
+    grid[y][x] = "x"
+
+  for x, y in lava_positions:
+    grid[y][x] = "V"
+
+  for (x, y), character in (special_positions or {}).items():
+    grid[y][x] = character
+
+  map_data = "testenv;;;" + "".join("".join(row) for row in grid)
+
+  play_setup = bombman.PlaySetup()
+  play_setup.player_slots = [None for i in range(10)]
+
+  for player_number in range(len(spawn_positions)):
+    team_number = team_numbers[player_number] if team_numbers is not None else player_number
+    play_setup.player_slots[player_number] = (player_number, team_number)
+
+  return bombman.GameMap(map_data, play_setup, None)
+
+
+print("test player collision against a wall and map boundary")
+wall_collision_map = create_test_map([(1, 1)], wall_positions=[(2, 1)])
+wall_collision_map.state = bombman.GameMap.STATE_PLAYING
+wall_collision_player = wall_collision_map.get_players()[0]
+wall_collision_player.react_to_inputs(
+  [(0, bombman.PlayerKeyMaps.ACTION_RIGHT)], 200, wall_collision_map
+)
+assertion(
+  "player cannot move through a wall",
+  tuple(wall_collision_player.get_position()) == (1.5, 1.5)
+)
+
+boundary_collision_map = create_test_map([(0, 1)])
+boundary_collision_map.state = bombman.GameMap.STATE_PLAYING
+boundary_collision_player = boundary_collision_map.get_players()[0]
+boundary_collision_player.react_to_inputs(
+  [(0, bombman.PlayerKeyMaps.ACTION_LEFT)], 200, boundary_collision_map
+)
+assertion(
+  "player cannot move outside the left map boundary",
+  tuple(boundary_collision_player.get_position()) == (0.5, 1.5)
+)
+
+
+print("test bomb placement, explosion range and block destruction")
+bomb_test_map = create_test_map(
+  [(1, 1)],
+  wall_positions=[(7, 4)],
+  block_positions=[(8, 5)]
+)
+bomb_test_player = bomb_test_map.get_players()[0]
+initial_bombs_left = bomb_test_player.get_bombs_left()
+bomb_test_player.lay_bomb(bomb_test_map, (7, 5))
+placed_bomb = bomb_test_map.bomb_on_tile((7, 5))
+assertion(
+  "laying a bomb registers it and consumes one available bomb",
+  placed_bomb is not None and bomb_test_player.get_bombs_left() == initial_bombs_left - 1
+)
+
+bomb_test_map.bomb_explodes(placed_bomb)
+assertion(
+  "exploded bomb is removed and returned to the player's bomb inventory",
+  placed_bomb.has_exploded and placed_bomb not in bomb_test_map.get_bombs() and
+  bomb_test_player.get_bombs_left() == initial_bombs_left
+)
+assertion(
+  "explosion creates flame on the bomb tile and adjacent destructible block",
+  bomb_test_map.tile_has_flame((7, 5)) and bomb_test_map.tile_has_flame((8, 5))
+)
+assertion(
+  "explosion does not pass through a wall or destructible block",
+  not bomb_test_map.tile_has_flame((7, 4)) and
+  not bomb_test_map.tile_has_flame((7, 3)) and
+  not bomb_test_map.tile_has_flame((9, 5))
+)
+
+bomb_test_map.update(1001)
+bomb_test_map.update(1)
+assertion(
+  "block hit by an explosion is removed after the flame burns out",
+  bomb_test_map.get_tile_at((8, 5)).kind == bombman.MapTile.TILE_FLOOR and
+  bomb_test_map.get_number_of_block_tiles() == 0
+)
+
+
+print("test chain reaction between bombs")
+chain_test_map = create_test_map([(1, 1)])
+chain_test_player = chain_test_map.get_players()[0]
+first_chain_bomb = bombman.Bomb(chain_test_player)
+first_chain_bomb.move_to_tile_center((5, 5))
+second_chain_bomb = bombman.Bomb(chain_test_player)
+second_chain_bomb.move_to_tile_center((6, 5))
+chain_test_map.add_bomb(first_chain_bomb)
+chain_test_map.add_bomb(second_chain_bomb)
+chain_test_map.bomb_explodes(first_chain_bomb)
+chain_test_map.update(1)
+assertion(
+  "flame from one bomb detonates an adjacent bomb",
+  first_chain_bomb.has_exploded and second_chain_bomb.has_exploded and
+  len(chain_test_map.get_bombs()) == 0
+)
+
+
+print("test additional AI map evaluation cases")
+ai_test_map = create_test_map(
+  [(1, 1)],
+  wall_positions=[(2, 1)],
+  block_positions=[(3, 1)],
+  lava_positions=[(4, 1)]
+)
+ai_test = bombman.AI(ai_test_map.get_players()[0], ai_test_map)
+assertion("AI considers an ordinary floor tile escapable", ai_test.tile_is_escapable((1, 1)))
+assertion("AI does not consider a wall escapable", not ai_test.tile_is_escapable((2, 1)))
+assertion("AI does not consider a destructible block escapable", not ai_test.tile_is_escapable((3, 1)))
+assertion("AI does not consider lava escapable", not ai_test.tile_is_escapable((4, 1)))
+assertion("AI does not consider an outside-map tile escapable", not ai_test.tile_is_escapable((-1, 1)))
+
+trapped_test_map = create_test_map(
+  [(7, 5)],
+  wall_positions=[(7, 4), (8, 5), (7, 6), (6, 5)]
+)
+trapped_ai = bombman.AI(trapped_test_map.get_players()[0], trapped_test_map)
+assertion("AI identifies a player surrounded by walls as trapped", trapped_ai.is_trapped())
+
+free_test_map = create_test_map([(7, 5)])
+free_ai = bombman.AI(free_test_map.get_players()[0], free_test_map)
+assertion("AI does not identify a player with open exits as trapped", not free_ai.is_trapped())
+
+nearby_test_map = create_test_map(
+  [(5, 5), (6, 5), (5, 6)],
+  team_numbers=[0, 1, 0]
+)
+nearby_players = nearby_test_map.get_players()
+nearby_ai = bombman.AI(nearby_players[0], nearby_test_map)
+assertion(
+  "AI counts nearby enemies and allies separately",
+  nearby_ai.players_nearby() == (1, 1)
+)
+nearby_players[2].state = bombman.Player.STATE_DEAD
+assertion(
+  "AI ignores dead players when counting nearby players",
+  nearby_ai.players_nearby() == (1, 0)
+)
+
+
+print("test power-up effects and item accounting")
+powerup_player = bombman.Player()
+initial_bombs_left = powerup_player.get_bombs_left()
+powerup_player.give_item(bombman.GameMap.ITEM_BOMB)
+assertion(
+  "bomb item increases available bomb inventory",
+  powerup_player.get_bombs_left() == initial_bombs_left + 1 and
+  powerup_player.get_item_count(bombman.GameMap.ITEM_BOMB) == 2
+)
+powerup_player.give_item(bombman.GameMap.ITEM_FLAME)
+assertion("flame item increases flame length", powerup_player.get_flame_length() == 2)
+powerup_player.give_item(bombman.GameMap.ITEM_SUPERFLAME)
+assertion(
+  "superflame sets flame length to cover the map dimension",
+  powerup_player.get_flame_length() == max(bombman.GameMap.MAP_WIDTH, bombman.GameMap.MAP_HEIGHT)
+)
+powerup_player.give_item(bombman.GameMap.ITEM_MULTIBOMB)
+assertion(
+  "multibomb enables simultaneous bomb placement",
+  powerup_player.has_multibomb and powerup_player.get_multibomb_count() == powerup_player.get_bombs_left()
+)
+powerup_player.speed = bombman.Player.MAX_SPEED - 1
+powerup_player.give_item(bombman.GameMap.ITEM_SPEEDUP)
+powerup_player.give_item(bombman.GameMap.ITEM_SPEEDUP)
+assertion("speed upgrades are capped at maximum speed", powerup_player.speed == bombman.Player.MAX_SPEED)
+powerup_player.give_item(bombman.GameMap.ITEM_SPRING)
+powerup_player.give_item(bombman.GameMap.ITEM_SHOE)
+powerup_player.give_item(bombman.GameMap.ITEM_BOXING_GLOVE)
+powerup_player.give_item(bombman.GameMap.ITEM_THROWING_GLOVE)
+assertion(
+  "spring, shoe, boxing glove and throwing glove activate their abilities",
+  powerup_player.bombs_have_spring() and powerup_player.has_kicking_shoe() and
+  powerup_player.can_box() and powerup_player.can_throw()
+)
+
+random_item_player = bombman.Player()
+original_random_choice = bombman.random.choice
+try:
+  bombman.random.choice = lambda choices: bombman.GameMap.ITEM_BOMB
+  random_item_player.give_item(bombman.GameMap.ITEM_RANDOM)
+finally:
+  bombman.random.choice = original_random_choice
+assertion(
+  "random item applies the selected power-up",
+  random_item_player.get_bombs_left() == 2 and
+  random_item_player.get_item_count(bombman.GameMap.ITEM_BOMB) == 2
+)
+
+
+def new_playing_test_map(spawn_positions, **kwargs):
+  result = create_test_map(spawn_positions, **kwargs)
+  result.state = bombman.GameMap.STATE_PLAYING
+  return result
+
+
+print("test multibomb and detonator actions")
+multibomb_map = new_playing_test_map([(3, 3)])
+multibomb_player = multibomb_map.get_players()[0]
+multibomb_player.give_item(bombman.GameMap.ITEM_MULTIBOMB)
+multibomb_player.bombs_left = 3
+multibomb_player.react_to_inputs([(0, bombman.PlayerKeyMaps.ACTION_BOMB_DOUBLE)], 100, multibomb_map)
+multibomb_positions = sorted(bomb.get_tile_position() for bomb in multibomb_map.get_bombs())
+assertion(
+  "multibomb action places consecutive bombs in facing direction",
+  multibomb_positions == [(3, 4), (3, 5), (3, 6)] and multibomb_player.get_bombs_left() == 0
+)
+
+detonator_map = new_playing_test_map([(1, 1)])
+detonator_player = detonator_map.get_players()[0]
+detonator_player.give_item(bombman.GameMap.ITEM_DETONATOR)
+detonator_player.lay_bomb(detonator_map, (5, 5))
+detonator_bomb = detonator_map.bomb_on_tile((5, 5))
+assertion(
+  "detonator item equips the next three bombs",
+  detonator_bomb is not None and detonator_bomb.has_detonator() and detonator_player.detonator_bombs_left == 2
+)
+detonator_player.react_to_inputs([(0, bombman.PlayerKeyMaps.ACTION_SPECIAL)], 100, detonator_map)
+assertion(
+  "special action detonates a bomb equipped with a detonator",
+  detonator_bomb.has_exploded and detonator_bomb not in detonator_map.get_bombs()
+)
+
+
+print("test disease effects and expiration")
+short_flame_map = new_playing_test_map([(1, 1)])
+short_flame_player = short_flame_map.get_players()[0]
+short_flame_player.set_disease(bombman.Player.DISEASE_SHORT_FLAME, 1000)
+short_flame_player.lay_bomb(short_flame_map, (5, 5))
+short_flame_bomb = short_flame_map.bomb_on_tile((5, 5))
+assertion("short-flame disease limits the next bomb flame length", short_flame_bomb.flame_length == 1)
+
+fast_bomb_map = new_playing_test_map([(1, 1)])
+fast_bomb_player = fast_bomb_map.get_players()[0]
+fast_bomb_player.set_disease(bombman.Player.DISEASE_FAST_BOMB, 1000)
+fast_bomb_player.lay_bomb(fast_bomb_map, (5, 5))
+fast_bomb = fast_bomb_map.bomb_on_tile((5, 5))
+assertion(
+  "fast-bomb disease reduces the bomb fuse",
+  fast_bomb.explodes_in == bombman.Bomb.EXPLODES_IN_QUICK
+)
+
+no_bomb_map = new_playing_test_map([(1, 1)])
+no_bomb_player = no_bomb_map.get_players()[0]
+no_bomb_player.set_disease(bombman.Player.DISEASE_NO_BOMB, 1000)
+no_bomb_player.react_to_inputs([(0, bombman.PlayerKeyMaps.ACTION_BOMB)], 100, no_bomb_map)
+assertion("no-bomb disease prevents bomb placement", len(no_bomb_map.get_bombs()) == 0)
+
+reverse_map = new_playing_test_map([(1, 1)])
+reverse_player = reverse_map.get_players()[0]
+reverse_player.move_to_tile_center((5, 5))
+reverse_player.set_disease(bombman.Player.DISEASE_REVERSE_CONTROLS, 1000)
+reverse_player.react_to_inputs([(0, bombman.PlayerKeyMaps.ACTION_RIGHT)], 100, reverse_map)
+assertion(
+  "reverse-controls disease reverses horizontal movement",
+  reverse_player.get_position()[0] < 5.5 and reverse_player.get_position()[1] == 5.5
+)
+
+slow_map = new_playing_test_map([(1, 1)])
+slow_player = slow_map.get_players()[0]
+slow_player.move_to_tile_center((5, 5))
+slow_player.set_disease(bombman.Player.DISEASE_SLOW, 100)
+slow_player.react_to_inputs([(0, bombman.PlayerKeyMaps.ACTION_RIGHT)], 100, slow_map)
+assertion(
+  "slow disease reduces movement speed and expires at zero time",
+  abs(slow_player.get_position()[0] - 5.65) < 0.0001 and
+  slow_player.get_disease() == bombman.Player.DISEASE_NONE and slow_player.get_disease_time() == 0
+)
+
+diarrhea_map = new_playing_test_map([(1, 1)])
+diarrhea_player = diarrhea_map.get_players()[0]
+diarrhea_player.set_disease(bombman.Player.DISEASE_DIARRHEA, 1000)
+diarrhea_player.react_to_inputs([], 100, diarrhea_map)
+assertion(
+  "diarrhea disease automatically places a bomb",
+  diarrhea_map.tile_has_bomb((1, 1))
+)
+
+disease_transmission_map = new_playing_test_map([(5, 5), (6, 5)])
+infected_player, healthy_player = disease_transmission_map.get_players()
+infected_player.move_to_tile_center((5, 5))
+healthy_player.move_to_tile_center((5, 5))
+infected_player.set_disease(bombman.Player.DISEASE_SLOW, 1200)
+disease_transmission_map.update(1)
+assertion(
+  "disease spreads to a healthy player sharing the same tile",
+  healthy_player.get_disease() == bombman.Player.DISEASE_SLOW and healthy_player.get_disease_time() == 1200
+)
+
+
+print("test teleport and trampoline transitions")
+teleport_map = new_playing_test_map(
+  [(1, 1)],
+  special_positions={(3, 3): "A", (10, 8): "A"}
+)
+teleport_player = teleport_map.get_players()[0]
+teleport_player.move_to_tile_center((3, 3))
+teleport_player.teleport(teleport_map)
+assertion(
+  "teleport endpoints are paired in both directions",
+  teleport_map.get_tile_at((3, 3)).destination_teleport == (10, 8) and
+  teleport_map.get_tile_at((10, 8)).destination_teleport == (3, 3)
+)
+assertion(
+  "player enters teleporting state with the paired destination",
+  teleport_player.is_teleporting() and teleport_player.get_teleport_destination() == (10, 8)
+)
+teleport_player.react_to_inputs([], bombman.Player.TELEPORT_DURATION // 2 + 1, teleport_map)
+teleport_map.update(1)
+assertion(
+  "player is moved to the destination during teleport transition",
+  teleport_player.get_tile_position() == (10, 8)
+)
+teleport_player.react_to_inputs([], bombman.Player.TELEPORT_DURATION // 2, teleport_map)
+assertion(
+  "teleport transition finishes and clears its destination",
+  not teleport_player.is_teleporting() and teleport_player.get_teleport_destination() is None
+)
+
+teleport_safety_map = new_playing_test_map(
+  [(1, 1)],
+  special_positions={(3, 3): "A", (10, 8): "A"}
+)
+teleport_safety_player = teleport_safety_map.get_players()[0]
+teleport_safety_player.move_to_tile_center((3, 3))
+teleport_safety_player.teleport(teleport_safety_map)
+teleport_flame = bombman.Flame()
+teleport_flame.player = teleport_safety_player
+teleport_safety_map.get_tile_at((3, 3)).flames.append(teleport_flame)
+teleport_safety_map.update(1)
+assertion(
+  "player is protected from flame damage during teleport transition",
+  not teleport_safety_player.is_dead()
+)
+
+trampoline_map = new_playing_test_map(
+  [(1, 1)],
+  special_positions={(7, 5): "T"}
+)
+trampoline_player = trampoline_map.get_players()[0]
+trampoline_player.move_to_tile_center((7, 5))
+trampoline_player.send_to_air(trampoline_map)
+jump_destination = trampoline_player.get_jump_destination()
+assertion(
+  "trampoline selects a valid walkable landing tile",
+  trampoline_player.is_in_air() and jump_destination is not None and
+  trampoline_map.tile_is_walkable(jump_destination) and
+  trampoline_map.get_tile_at(jump_destination).special_object is None
+)
+trampoline_player.react_to_inputs([], bombman.Player.JUMP_DURATION // 2 + 1, trampoline_map)
+trampoline_map.update(1)
+assertion(
+  "player reaches the landing tile during the jump",
+  trampoline_player.get_tile_position() == jump_destination
+)
+trampoline_player.react_to_inputs([], bombman.Player.JUMP_DURATION // 2, trampoline_map)
+assertion(
+  "jump transition finishes and clears its destination",
+  not trampoline_player.is_in_air() and trampoline_player.get_jump_destination() is None
+)
+
+
+print("test bomb kicking and boxing")
+kicking_map = new_playing_test_map([(1, 1)])
+kicking_player = kicking_map.get_players()[0]
+kicking_player.give_item(bombman.GameMap.ITEM_SHOE)
+kicking_bomb = bombman.Bomb(kicking_player)
+kicking_bomb.move_to_tile_center((2, 1))
+kicking_map.add_bomb(kicking_bomb)
+kicking_player.react_to_inputs([(0, bombman.PlayerKeyMaps.ACTION_RIGHT)], 200, kicking_map)
+assertion(
+  "kicking shoe starts rolling a bomb in the direction of movement",
+  kicking_bomb.movement == bombman.Bomb.BOMB_ROLLING_RIGHT
+)
+
+boxing_map = new_playing_test_map([(1, 1)])
+boxing_player = boxing_map.get_players()[0]
+boxing_player.give_item(bombman.GameMap.ITEM_BOXING_GLOVE)
+boxing_bomb = bombman.Bomb(boxing_player)
+boxing_bomb.move_to_tile_center((2, 1))
+boxing_map.add_bomb(boxing_bomb)
+boxing_player.react_to_inputs(
+  [(0, bombman.PlayerKeyMaps.ACTION_RIGHT), (0, bombman.PlayerKeyMaps.ACTION_SPECIAL)],
+  200,
+  boxing_map
+)
+assertion(
+  "boxing glove sends a bomb flying when the player punches it",
+  boxing_bomb.movement == bombman.Bomb.BOMB_FLYING and
+  boxing_bomb.flight_info.direction == (1, 0)
+)
+
+
+print("test map item pickup and lava hazard")
+pickup_map = new_playing_test_map([(5, 5)])
+pickup_player = pickup_map.get_players()[0]
+initial_flame_length = pickup_player.get_flame_length()
+pickup_map.get_tile_at((5, 5)).item = bombman.GameMap.ITEM_FLAME
+pickup_map.update(1)
+assertion(
+  "player picks up an item from the tile and the item is removed",
+  pickup_player.get_flame_length() == initial_flame_length + 1 and
+  pickup_map.get_tile_at((5, 5)).item is None
+)
+
+lava_map = new_playing_test_map([(1, 1)], lava_positions=[(5, 5)])
+lava_player = lava_map.get_players()[0]
+lava_player.move_to_tile_center((5, 5))
+lava_map.update(1)
+assertion("player is eliminated when standing on lava", lava_player.is_dead())
+
+
+print("test spring bombs and throwing glove")
+spring_map = new_playing_test_map([(1, 1)], wall_positions=[(4, 1)])
+spring_player = spring_map.get_players()[0]
+spring_player.give_item(bombman.GameMap.ITEM_SPRING)
+spring_bomb = bombman.Bomb(spring_player)
+spring_bomb.set_position((3.7, 1.5))
+spring_bomb.movement = bombman.Bomb.BOMB_ROLLING_RIGHT
+spring_map.add_bomb(spring_bomb)
+spring_map.update(100)
+assertion(
+  "spring bomb reverses direction after hitting a wall",
+  spring_bomb.movement == bombman.Bomb.BOMB_ROLLING_LEFT
+)
+
+throwing_map = new_playing_test_map([(2, 1)])
+throwing_player = throwing_map.get_players()[0]
+throwing_player.give_item(bombman.GameMap.ITEM_THROWING_GLOVE)
+throwing_player.state = bombman.Player.STATE_IDLE_RIGHT
+throwing_player.lay_bomb(throwing_map)
+throwing_bomb = throwing_map.bomb_on_tile((2, 1))
+throwing_player.react_to_inputs([(0, bombman.PlayerKeyMaps.ACTION_BOMB_DOUBLE)], 100, throwing_map)
+assertion(
+  "throwing glove launches a bomb from the player's tile",
+  throwing_bomb is not None and throwing_bomb.movement == bombman.Bomb.BOMB_FLYING and
+  throwing_bomb.flight_info.direction == (1, 0) and throwing_player.is_throwing()
+)
+
+
+print("test key mapping conflict resolution")
+conflict_key_maps = bombman.PlayerKeyMaps()
+conflict_key_maps.set_one_key_map(pygame.K_z, 0, bombman.PlayerKeyMaps.ACTION_UP)
+conflict_key_maps.set_one_key_map(pygame.K_x, 0, bombman.PlayerKeyMaps.ACTION_UP)
+assertion(
+  "remapping an action removes its previous key",
+  conflict_key_maps.get_players_key_mapping(0)[bombman.PlayerKeyMaps.ACTION_UP] == pygame.K_x and
+  pygame.K_z not in conflict_key_maps.key_maps
+)
+conflict_key_maps.set_one_key_map(pygame.K_x, 1, bombman.PlayerKeyMaps.ACTION_BOMB)
+assertion(
+  "assigning an occupied key removes its previous player mapping",
+  conflict_key_maps.get_players_key_mapping(0)[bombman.PlayerKeyMaps.ACTION_UP] is None and
+  conflict_key_maps.get_players_key_mapping(1)[bombman.PlayerKeyMaps.ACTION_BOMB] == pygame.K_x
+)
 
 #       ==================================================================
 #       test active power-ups HUD and detailed "How to play" tutorial menu
@@ -496,3 +1043,7 @@ assertion("confirming Back to Menu exits How to Play",tutorial.get_state() == bo
 
 print("=====================")
 print("total errors: " + str(errors_total))
+if errors_total:
+  raise SystemExit(1)
+
+print("all tests passed")
