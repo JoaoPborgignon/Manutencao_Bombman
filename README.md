@@ -1,10 +1,10 @@
-# Bombman — Projeto de Manutenção de Software
+# Bombman Python - Projeto de Manutenção de Software
 
 ![Logo do Bombman](https://github.com/drummyfish/bombman/blob/master/resources/logo.png?raw=true)
 
-Este repositório contém o **Bombman**, um jogo de código aberto inspirado em Bomberman, utilizado como base para as atividades da disciplina **Manutenção de Software (MN16SW)**.
+Este repositório contém o **Bombman**, um jogo de código aberto inspirado em Bomberman, utilizado como base para as atividades da disciplina **Manutenção de Software**.
 
-O trabalho do grupo envolveu manutenção corretiva, adaptativa e evolutiva, além de refatorações e ampliação dos testes automatizados. As seções abaixo descrevem as alterações incorporadas ao projeto durante a disciplina. O jogo original não foi desenvolvido pelo grupo.
+O trabalho do grupo envolveu manutenções corretivas, adaptativas e evolutiva, além de refatorações e ampliação dos testes automatizados. As seções abaixo descrevem as alterações incorporadas ao projeto durante a disciplina. Obs.: O jogo original não foi desenvolvido pelo grupo.
 
 ![Captura de tela do jogo](screenshot.png)
 
